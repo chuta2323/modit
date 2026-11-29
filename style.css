@@ -46,3 +46,13 @@ details{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
 summary{cursor:pointer;font-weight:650}
 #map-state{overflow-wrap:anywhere}
 @media(max-width:720px){nav{gap:4px}#map .bar,#raw .bar{gap:5px}.icon-button{width:44px;min-width:44px}}
+
+/* Unsaved state, row validation and Raw preview navigation. */
+nav button.tab-dirty::after{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;outline:1px solid currentColor;flex:none}
+nav button.tab-dirty:not([aria-current=true])::after{background:var(--accent);outline:none}
+#map-fields tr[data-invalid=true]{background:var(--edited)}
+#map-fields .map-row-error{color:var(--error);min-width:180px;white-space:normal}
+#map-fields .map-actions{white-space:nowrap;min-width:190px}
+#map-fields .map-actions button{margin-right:2px}
+#inspection mark{background:var(--accent);color:#191919;border-radius:2px}
+#inspection .preview-selected{background:var(--edited)}

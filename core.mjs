@@ -73,6 +73,7 @@ function check(condition,message) {
 function scan(source) {
   JSON.parse(source);
   const tokens=new Map();
+  const nodes=new Map();
   const lex=/"(?:\\.|[^"\\])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}\[\],:]/y;
   let pos=0;
   let count=0;
@@ -92,6 +93,7 @@ function scan(source) {
   function visit(path,token,depth) {
     check(depth<=MAX_DEPTH&&++count<=MAX_TOKENS,'JSON inspection limit exceeded.');
     if (token.raw==='{') {
+      nodes.set(JSON.stringify(path),{type:'object',raw:'{…}',key:'object'});
       const keys=new Set();
       let key=next();
       if (key.raw==='}') return;
@@ -105,6 +107,7 @@ function scan(source) {
         key=next();
       }
     } else if (token.raw==='[') {
+      nodes.set(JSON.stringify(path),{type:'array',raw:'[…]',key:'array'});
       let item=next();
       let index=0;
       if (item.raw===']') return;
@@ -115,11 +118,14 @@ function scan(source) {
       }
     } else {
       const value=JSON.parse(token.raw);
-      tokens.set(JSON.stringify(path),{...token,path,value,type:value===null?'null':typeof value});
+      const type=value===null?'null':typeof value;
+      const entry={...token,path,value,type,key:type==='number'?decimalParts(token.raw).key:value};
+      tokens.set(JSON.stringify(path),entry);
+      nodes.set(JSON.stringify(path),entry);
     }
   }
   visit([],next(),0);
-  return tokens;
+  return {tokens,nodes};
 }
 
 /**
@@ -134,7 +140,7 @@ export function openRaw(format,data) {
     return {format,data};
   }
   check(format==='json'&&typeof data==='string','Unsupported data format.');
-  return {format,data,tokens:scan(data)};
+  return {format,data,...scan(data)};
 }
 
 /**
@@ -156,7 +162,7 @@ export function resolve(raw,map) {
     }
     const token=raw.tokens.get(JSON.stringify(field.path));
     check(token&&token.type===field.type,'Missing or mismatched path: '+field.name);
-    const unsafe=token.type==='number'&&(!Number.isFinite(token.value)||Number.isInteger(token.value)&&!Number.isSafeInteger(token.value));
+    const unsafe=token.type==='number'&&(!Number.isFinite(token.value)||Number.isInteger(token.value)&&!Number.isSafeInteger(token.value)||decimalParts(token.raw).key!==decimalParts(formatValue(token.value)).key);
     return {...field,value:token.value,readOnly:field.readOnly===true||unsafe||token.type==='null'};
   });
 }
@@ -203,12 +209,31 @@ export function validateDefinition(map) {
   }
 }
 
+/** @brief Normalize a decimal lexeme without rounding its digits.
+ * @param [in] text Decimal lexeme.
+ * @return Exact comparison key, integer and zero flags.
+ */
+function decimalParts(text) {
+  const m=/^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(text);
+  check(m,'Invalid decimal.');
+  const fraction=m[3]??m[4]??'';
+  const digits=((m[2]??'')+fraction).replace(/^0+/,'');
+  const sign=m[1]==='-'?'-':'';
+  if (!digits) return {key:sign+'0',integer:true,zero:true};
+  const trimmed=digits.replace(/0+$/,'');
+  const exponent=Number(m[5]??0);
+  const scale=exponent-fraction.length+digits.length-trimmed.length;
+  const key=Number.isSafeInteger(exponent)&&Number.isSafeInteger(scale)?sign+trimmed+'e'+scale:'literal:'+text;
+  return {key,integer:scale>=0,zero:false};
+}
+
 /** @brief Format a value without changing its numeric meaning.
  * @param [in] value Original value.
  * @param [in] display Numeric representation.
  * @return Display text.
  */
 export function formatValue(value,display='dec') {
+  if (Object.is(value,-0)) return display==='hex'?'-0x0':display==='bin'?'-0b0':'-0';
   if (!Number.isSafeInteger(value)||display==='dec') return String(value);
   const prefix=display==='hex'?'0x':'0b';
   return (value<0?'-':'')+prefix+Math.abs(value).toString(display==='hex'?16:2).toUpperCase();
@@ -236,15 +261,22 @@ export function parseValue(field,input,format) {
   check(!based||Number.isSafeInteger(value),'Unsafe integer.');
   check(!field.enum||Object.hasOwn(field.enum,String(value)),'Select a defined enum value.');
   check(Number.isFinite(value),'Expected finite number.');
+  const parts=based?null:decimalParts(text);
+  check(!parts||parts.zero||value!==0,'Number underflow.');
+  if (field.enum) {
+    check(!parts||parts.integer,'Enum requires an exact integer.');
+  }
   if (format==='binary') {
     const [,,min,max]=TYPES[field.type];
-    if (min!==undefined) { check(Number.isInteger(value)&&value>=min&&value<=max,'Integer outside type range.'); }
+    if (min!==undefined) { check((!parts||parts.integer)&&Number.isInteger(value)&&value>=min&&value<=max,'Integer outside type range or not an exact integer.'); }
     if (field.type==='f32') {
       check(Number.isFinite(Math.fround(value)),'Float32 overflow.');
+      check(value===0||Math.fround(value)!==0,'Float32 underflow.');
       return Math.fround(value);
     }
   } else {
     check(!Number.isInteger(value)||Number.isSafeInteger(value),'Unsafe JSON integer.');
+    check(!parts||parts.key===decimalParts(formatValue(value)).key,'JSON number precision loss.');
   }
   return value;
 }
@@ -270,7 +302,7 @@ export function modify(raw,map,edits) {
       const [method]=TYPES[field.type];
       view['set'+method](field.offset,field.type==='bool'?Number(value):value,field.endian==='le');
     } else {
-      replacements.push({...raw.tokens.get(JSON.stringify(field.path)),replacement:JSON.stringify(value)});
+      replacements.push({...raw.tokens.get(JSON.stringify(field.path)),replacement:Object.is(value,-0)?'-0':JSON.stringify(value)});
     }
   }
   if (bytes) return bytes;
@@ -279,4 +311,47 @@ export function modify(raw,map,edits) {
     source=source.slice(0,t.start)+t.replacement+source.slice(t.end);
   }
   return source;
+}
+
+/** @brief Report Map definition and compatibility errors by row.
+ * @param [in] map Proposed Map.
+ * @param [in] raw Optional Raw.
+ * @return Global and row-level error messages.
+ */
+export function inspectDefinition(map,raw=null) {
+  const errors=new Map(),compatibility=new Map();
+  let error='',rawError='';
+  try { validateDefinition(map); } catch(e) { error=e.message; }
+  if (!map||!Array.isArray(map.fields)||!['binary','json'].includes(map.format)||map.fields.length>MAX_FIELDS) return {error,rawError,errors,compatibility};
+  const names=new Map(),locations=new Map(),ranges=[];
+  for (const [i,field] of map.fields.entries()) {
+    try { validateDefinition({...map,fields:[field]}); } catch(e) { errors.set(i,e.message);continue; }
+    if (names.has(field.name)) {
+      errors.set(i,'Duplicate name: '+field.name);errors.set(names.get(field.name),'Duplicate name: '+field.name);
+    }
+    names.set(field.name,i);
+    if (map.format==='binary') {
+      const end=field.offset+TYPES[field.type][1];
+      for (const other of ranges) {
+        if (field.offset<other.end&&end>other.start) {
+          errors.set(i,'Overlapping fields.');errors.set(other.i,'Overlapping fields.');
+        }
+      }
+      ranges.push({start:field.offset,end,i});
+    } else {
+      const path=JSON.stringify(field.path);
+      if (locations.has(path)) {
+        errors.set(i,'Duplicate path.');errors.set(locations.get(path),'Duplicate path.');
+      }
+      locations.set(path,i);
+    }
+    if (raw&&raw.format===map.format) {
+      try { resolve(raw,{...map,fields:[field]}); } catch(e) { compatibility.set(i,e.message); }
+    }
+  }
+  if (raw) {
+    if (raw.format!==map.format) { rawError='Raw and Map formats differ.'; }
+    else if (compatibility.size) { rawError=compatibility.values().next().value; }
+  }
+  return {error,rawError,errors,compatibility};
 }

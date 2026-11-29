@@ -81,14 +81,54 @@ export function compareRaw(before,after,page=0,size=50) {
       collect(i,before.data[i],after.data[i]);
     }
   } else {
-    for (const [key,token] of before.tokens) {
-      collect(key,token.raw,after.tokens.get(key)?.raw,token);
+    for (const [key,node] of before.nodes) {
+      const other=after.nodes.get(key);
+      if (!other||node.type!==other.type||node.key!==other.key) {
+        collect(key,node.raw,other?.raw,before.tokens.get(key));
+      }
     }
-    for (const [key,token] of after.tokens) {
-      if (!before.tokens.has(key)) {
-        collect(key,undefined,token.raw);
+    for (const [key,node] of after.nodes) {
+      if (!before.nodes.has(key)) {
+        collect(key,undefined,node.raw);
       }
     }
   }
   return {count,rows};
+}
+
+/** @brief Create independent Map persistence state.
+ * @return State with exported signature and applied status.
+ */
+export function createMapPersistence() {
+  return {saved:null,activeSaved:true};
+}
+/** @brief Determine whether a draft or applied Map remains unexported.
+ * @param [in] state Persistence state.
+ * @param [in] active Applied signature.
+ * @param [in] draft Draft signature; null for invalid JSON.
+ * @param [in] hasDraft Whether draft exists.
+ * @retval true Unexported changes exist.
+ * @retval false No unexported changes.
+ */
+export function isMapUnsaved(state,active,draft,hasDraft) {
+  return (active!==null&&!state.activeSaved)||(hasDraft&&(draft===null||draft!==state.saved&&!(state.activeSaved&&draft===active)));
+}
+/** @brief Record a registered or exported definition.
+ * @param [in,out] state Persistence state.
+ * @param [in] signature Registered or exported signature.
+ * @param [in] active Applied signature.
+ */
+export function markMapSaved(state,signature,active) {
+  state.saved=signature;
+  if (signature===active) {
+    state.activeSaved=true;
+  }
+}
+/** @brief Track whether a newly applied definition was already exported.
+ * @param [in,out] state Persistence state.
+ * @param [in] signature Newly applied signature.
+ * @param [in] previous Previous applied signature.
+ */
+export function markMapApplied(state,signature,previous) {
+  state.activeSaved=signature===state.saved||signature===previous&&state.activeSaved;
 }

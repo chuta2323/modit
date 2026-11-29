@@ -1,7 +1,7 @@
 /** @file app.mjs @brief Three-workspace browser interface. */
-import {TYPES,openRaw,resolve,validateDefinition,formatValue,parseValue,modify} from './core.mjs';
+import {TYPES,openRaw,resolve,validateDefinition,inspectDefinition,formatValue,parseValue,modify} from './core.mjs';
 import {createSample} from './samples.mjs';
-import {createHistory,recordEdit,stepHistory,compareRaw} from './workspace.mjs';
+import {createHistory,recordEdit,stepHistory,compareRaw,createMapPersistence,isMapUnsaved,markMapSaved,markMapApplied} from './workspace.mjs';
 
 const MAX_BYTES = 8*1024*1024;
 const PAGE_BYTES = 512;
@@ -12,6 +12,10 @@ let raw=null,rawName='',rawSize=0,activeMap=null,mapName='',draft=null,fields=[]
 let history=createHistory(),comparison=null,compareName='',page=0,diffPage=0;
 let sortKey='',ascending=true,jsonMode=false,busy=false,dirtyMap=false;
 const collapsed=new Set();
+let persistence=createMapPersistence(),rawExported='',previewSelection=null;
+let mapUndo=[],mapRedo=[];
+const MAX_MAP_HISTORY=30;
+const MAX_MAP_HISTORY_CHARS=8*1024*1024;
 
 /** @brief Display feedback.
  * @param [in] message Status text. @param [in] error Error state.
@@ -38,17 +42,57 @@ function tab(name) {
     $(button.dataset.tab).hidden=!active;
   }
 }
+/** @brief Serialize a Map for comparison.
+ * @param [in] value Definition or null.
+ * @return Signature or null.
+ */
+function signature(value) {
+  return value===null?null:JSON.stringify(value);
+}
+/** @brief Obtain the draft signature.
+ * @return Signature or null if absent or invalid.
+ */
+function draftSignature() {
+  try { return signature(getDraft()); } catch { return null; }
+}
+/** @brief Check unexported Map changes.
+ * @retval true Unsaved. @retval false Saved.
+ */
+function unsavedMap() {
+  return isMapUnsaved(persistence,signature(activeMap),draftSignature(),!!draft||jsonMode);
+}
+/** @brief Serialize current Raw edits.
+ * @return Edit signature.
+ */
+function rawSignature() {
+  return JSON.stringify([...history.edits].sort(([a],[b])=>a.localeCompare(b)));
+}
+/** @brief Check unexported Raw changes.
+ * @retval true Unsaved. @retval false Saved.
+ */
+function unsavedRaw() {
+  return history.edits.size>0&&rawSignature()!==rawExported;
+}
+/** @brief Display unsaved navigation indicators. */
+function updateIndicators() {
+  for (const button of document.querySelectorAll('[data-tab]')) {
+    const name=button.dataset.tab;
+    const dirty=name==='raw'?unsavedRaw():name==='map'?unsavedMap():false;
+    button.classList.toggle('tab-dirty',dirty);
+    button.setAttribute('aria-label',(name==='raw'?'Raw':name==='map'?'Map':'Setup')+(dirty?'（未出力の変更あり）':''));
+  }
+}
 /** @brief Check whether existing edits may be replaced.
  * @retval true Continue. @retval false Cancel.
  */
 function confirmRaw() {
-  return history.edits.size===0||confirm('Rawの編集内容を破棄しますか？');
+  return !unsavedRaw()||confirm('未出力のRaw編集を破棄しますか？');
 }
 /** @brief Check whether a Map draft may be replaced.
  * @retval true Continue. @retval false Cancel.
  */
 function confirmMap() {
-  return !dirtyMap||confirm('未適用のMap編集を破棄しますか？');
+  return !unsavedMap()||confirm('未出力のMap編集を破棄しますか？');
 }
 /** @brief Resolve current registrations without destroying either input. */
 function reconcile() {
@@ -69,7 +113,7 @@ function reconcile() {
   renderRaw();
   renderInspect();
   renderDiff();
-  mapState();
+  renderMap();
 }
 /** @brief Install a validated Raw while preserving Map.
  * @param [in] data Parsed Raw. @param [in] name File name. @param [in] size Byte size.
@@ -79,6 +123,8 @@ function installRaw(data,name,size) {
   rawName=name;
   rawSize=size;
   history=createHistory();
+  rawExported='';
+  previewSelection=null;
   comparison=null;
   compareName='';
   page=0;
@@ -86,6 +132,7 @@ function installRaw(data,name,size) {
   $('format').value=raw.format;
   if (!draft&&!activeMap) {
     draft={version:1,format:raw.format,fields:[]};
+    markMapSaved(persistence,signature(draft),null);
     syncDraft();
     renderMap();
   }
@@ -95,12 +142,22 @@ function installRaw(data,name,size) {
 /** @brief Install a structurally valid Map, with or without Raw.
  * @param [in] definition Map. @param [in] name File name.
  */
-function installMap(definition,name) {
+function installMap(definition,name,imported=true) {
+  const previous=signature(activeMap),next=signature(definition);
+  if (imported) {
+    persistence=createMapPersistence();
+    markMapSaved(persistence,next,next);
+    mapUndo=[];mapRedo=[];
+  } else {
+    markMapApplied(persistence,next,previous);
+  }
   activeMap=structuredClone(definition);
   draft=structuredClone(definition);
   mapName=name;
   dirtyMap=false;
-  history=createHistory();
+  if (imported||previous!==next) {
+    history=createHistory();rawExported='';
+  }
   collapsed.clear();
   if (!raw) {
     $('format').value=definition.format;
@@ -237,11 +294,50 @@ function getDraft() {
 }
 /** @brief Show draft state and available actions. */
 function mapState() {
-  $('map-state').textContent=(draft?.format||activeMap?.format||'未登録')+(dirtyMap?' · 未適用の変更あり':'')+(mapError?' · '+mapError:'');
+  let parsed=null,report=null,error='';
+  if (draft||jsonMode) {
+    try { parsed=getDraft();report=inspectDefinition(parsed,raw);error=report.error; } catch(e) { error=e.message; }
+  }
+  dirtyMap=(!!draft||jsonMode)&&draftSignature()!==signature(activeMap);
+  const warning=error||report?.rawError||mapError;
+  $('map-state').textContent=(parsed?.format||draft?.format||'未登録')+(dirtyMap?' · 未適用':'')+(unsavedMap()?' · 未出力':'')+(warning?' · '+warning:'');
+  $('map-state').classList.toggle('error',!!warning);
   $('add-field').disabled=!draft||jsonMode;
-  $('apply').disabled=!draft&&!jsonMode;
-  $('save-map').disabled=!draft&&!jsonMode;
+  $('apply').disabled=!parsed||!!error||!!report?.rawError;
+  $('save-map').disabled=!parsed||!!error;
   $('toggle-editor').disabled=!draft&&!jsonMode;
+  $('map-undo').disabled=!mapUndo.length;
+  $('map-redo').disabled=!mapRedo.length;
+  $('clear-raw').disabled=!raw;
+  $('clear-map').disabled=!activeMap&&!draft;
+  if (!jsonMode) {
+    for (const [i,row] of Array.from($('map-fields').rows).entries()) {
+      const message=report?.errors.get(i)||report?.compatibility.get(i)||'';
+      row.dataset.invalid=String(!!message);
+      row.cells[row.cells.length-2].textContent=message;
+    }
+  }
+  updateIndicators();
+}
+/** @brief Store a bounded Map undo snapshot. */
+function rememberMap() {
+  mapUndo.push({draft:structuredClone(draft),jsonMode,text:$('definition').value});
+  mapRedo=[];
+  while (mapUndo.length>MAX_MAP_HISTORY||mapUndo.length>1&&mapUndo.reduce((n,s)=>n+s.text.length,0)>MAX_MAP_HISTORY_CHARS) {
+    mapUndo.shift();
+  }
+}
+/** @brief Restore an editor snapshot.
+ * @param [in] direction Undo or redo.
+ */
+function stepMap(direction) {
+  const from=direction==='undo'?mapUndo:mapRedo,to=direction==='undo'?mapRedo:mapUndo;
+  const snapshot=from.pop();
+  if (!snapshot) return;
+  to.push({draft:structuredClone(draft),jsonMode,text:$('definition').value});
+  draft=snapshot.draft;jsonMode=snapshot.jsonMode;
+  $('definition').value=snapshot.text;
+  renderMap();
 }
 /** @brief Update a field in the draft and preserve other properties.
  * @param [in,out] field Draft field. @param [in] key Property. @param [in] value New value.
@@ -279,7 +375,10 @@ function renderMap() {
     function add(key,type,value,options=[],parse=v=>v) {
       const input=control(type,value,label+key,options);
       cell(row).append(input);
+      let recorded=false;
+      input.addEventListener('focus',()=>{recorded=false;});
       input.addEventListener(type==='select'||type==='checkbox'?'change':'input',()=>{
+        if (!recorded||type==='select'||type==='checkbox') { rememberMap();recorded=true; }
         setField(field,key,parse(type==='checkbox'?input.checked:input.value));
         if (key==='type') {
           const numeric=binary?['u8','i8','u16','i16','u32','i32'].includes(field.type):field.type==='number';
@@ -320,9 +419,25 @@ function renderMap() {
       cell(row,'—');cell(row,'—');
     }
     add('readOnly','checkbox',field.readOnly,[],v=>v||undefined);
-    const remove=iconButton('reset','項目を削除',()=>{draft.fields.splice(index,1);dirtyMap=true;syncDraft();renderMap();});
+    cell(row).className='map-row-error';
+    const actions=cell(row);actions.className='map-actions';
+    const locate=iconButton('jump-offset','Raw Previewの対応位置へ移動',()=>run(()=>jumpToField(field)));
+    locate.disabled=!raw||raw.format!==draft.format;
+    actions.append(locate);
+    for (const [delta,source,label] of [[-1,'prev','項目を上へ'],[1,'next','項目を下へ']]) {
+      const move=iconButton(source,label,()=>{
+        if (index+delta<0||index+delta>=draft.fields.length) return;
+        rememberMap();
+        [draft.fields[index],draft.fields[index+delta]]=[draft.fields[index+delta],draft.fields[index]];
+        syncDraft();renderMap();
+      });
+      move.querySelector('use').setAttribute('href',delta<0?'#icon-up':'#icon-down');
+      move.disabled=index+delta<0||index+delta>=draft.fields.length;
+      actions.append(move);
+    }
+    const remove=iconButton('reset','項目を削除',()=>{rememberMap();draft.fields.splice(index,1);syncDraft();renderMap();});
     remove.querySelector('use').setAttribute('href','#icon-trash');
-    cell(row).append(remove);
+    actions.append(remove);
   }
   mapState();
 }
@@ -345,6 +460,7 @@ function appendField(field) {
   if (raw&&draft.format!==raw.format) {
     throw Error('RawとMapの形式が異なります。');
   }
+  rememberMap();
   const base=field.name;
   let suffix=2;
   while (draft.fields.some(f=>f.name===field.name)) {
@@ -379,6 +495,7 @@ function summary() {
   $('undo').disabled=!history.undo.length;
   $('redo').disabled=!history.redo.length;
   $('reset').disabled=!history.edits.size;
+  updateIndicators();
 }
 /** @brief Render filtered, sorted and grouped mapped fields. */
 function renderRaw() {
@@ -453,7 +570,8 @@ function renderRaw() {
           try { unchanged=Object.is(parseValue(f,proposed,raw.format),f.value); } catch {}
         }
         recordEdit(history,f.name,unchanged?undefined:proposed);
-        refresh();summary();
+        if ($('changed').checked&&!history.edits.has(f.name)) { renderRaw(); }
+        else { refresh();summary(); }
       });
       refresh();
     }
@@ -463,6 +581,25 @@ function renderRaw() {
     th.parentElement.setAttribute('aria-sort',active?(ascending?'ascending':'descending'):'none');
   }
   summary();
+}
+/** @brief Locate a mapping field in Raw.
+ * @param [in] field Draft mapping field.
+ */
+function jumpToField(field) {
+  if (!raw||draft.format!==raw.format) { throw Error('対応するRawがありません。'); }
+  resolve(raw,{version:1,format:raw.format,fields:[field]});
+  if (raw.format==='binary') {
+    previewSelection={offset:field.offset,length:TYPES[field.type][1]};
+    page=Math.floor(field.offset/PAGE_BYTES);
+    $('offset').value=String(field.offset);
+  } else {
+    const key=JSON.stringify(field.path);
+    previewSelection={key};
+    page=Math.floor([...raw.tokens.keys()].indexOf(key)/PAGE_FIELDS);
+  }
+  $('preview').open=true;
+  renderInspect();
+  $('inspection').scrollIntoView({block:'nearest'});
 }
 /** @brief Render original data in bounded pages. */
 function renderInspect() {
@@ -477,12 +614,24 @@ function renderInspect() {
   $('prev').disabled=page===0;$('next').disabled=page+1>=pages;
   if (!raw) {target.textContent='Raw未登録';return;}
   if (binary) {
-    const pre=document.createElement('pre'),lines=['Offset    00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F'];
+    const pre=document.createElement('pre');
+    pre.append(document.createTextNode('Offset    00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F  ASCII\n'));
     for (let start=page*step;start<Math.min(size,(page+1)*step);start+=16) {
       const bytes=raw.data.slice(start,Math.min(start+16,size));
-      lines.push(start.toString(16).toUpperCase().padStart(8,'0')+'  '+Array.from(bytes,b=>b.toString(16).toUpperCase().padStart(2,'0')).join(' '));
+      pre.append(document.createTextNode(start.toString(16).toUpperCase().padStart(8,'0')+'  '));
+      for (const [i,byte] of bytes.entries()) {
+        const text=byte.toString(16).toUpperCase().padStart(2,'0');
+        if (previewSelection&&start+i>=previewSelection.offset&&start+i<previewSelection.offset+previewSelection.length) {
+          const mark=document.createElement('mark');mark.textContent=text;pre.append(mark);
+        } else {
+          pre.append(document.createTextNode(text));
+        }
+        pre.append(document.createTextNode(' '));
+      }
+      const ascii=Array.from(bytes,b=>b>=32&&b<=126?String.fromCharCode(b):'.').join('');
+      pre.append(document.createTextNode(' '.repeat((16-bytes.length)*3)+' '+ascii+'\n'));
     }
-    pre.textContent=lines.join('\n');target.append(pre);
+    target.append(pre);
   } else {
     const table=document.createElement('table'),body=table.createTBody();
     const head=table.createTHead().insertRow();
@@ -491,6 +640,7 @@ function renderInspect() {
     }
     for (const token of Array.from(raw.tokens.values()).slice(page*step,(page+1)*step)) {
       const row=body.insertRow();
+      if (previewSelection?.key===JSON.stringify(token.path)) { row.className='preview-selected'; }
       cell(row,JSON.stringify(token.path));cell(row,token.type);cell(row,token.raw);
       cell(row).append(iconButton('add-field','Mapへ追加: '+JSON.stringify(token.path),()=>run(()=>appendField({name:JSON.stringify(token.path),path:token.path,type:token.type}))));
     }
@@ -520,7 +670,7 @@ function renderDiff() {
     cell(row,entry.before===undefined?'—':binary?formatValue(entry.before,'hex'):entry.before);
     cell(row,entry.after===undefined?'—':binary?formatValue(entry.after,'hex'):entry.after);
     const action=cell(row);
-    if (entry.before!==undefined) {
+    if (entry.before!==undefined&&(binary||entry.token)) {
       action.append(iconButton('add-field','差分位置をMapに追加',()=>run(()=>appendField(binary?{name:'field_'+entry.location,offset:entry.location,type:'u8'}:{name:entry.location,path:entry.token.path,type:entry.token.type}))));
     }
   }
@@ -571,7 +721,8 @@ $('map-file').addEventListener('change',event=>{
 });
 $('new-map').addEventListener('click',()=>run(()=>{
   if (!confirmMap()) return;
-  draft={version:1,format:raw?.format||$('format').value,fields:[]};
+  rememberMap();
+  draft={version:1,format:$('format').value,fields:[]};
   dirtyMap=true;jsonMode=false;syncDraft();renderMap();tab('map');
 }));
 $('download-map-sample').addEventListener('click',()=>run(()=>{
@@ -601,22 +752,45 @@ $('toggle-editor').addEventListener('click',()=>run(()=>{
   }
   renderMap();
 }));
+let jsonRecorded=false;
+$('definition').addEventListener('focus',()=>{jsonRecorded=false;});
+$('definition').addEventListener('beforeinput',()=>{if (!jsonRecorded) { rememberMap();jsonRecorded=true; }});
 $('definition').addEventListener('input',()=>{dirtyMap=true;mapState();});
+$('map-undo').addEventListener('click',()=>stepMap('undo'));
+$('map-redo').addEventListener('click',()=>stepMap('redo'));
 $('save-map').addEventListener('click',()=>run(()=>{
   const parsed=getDraft();validateDefinition(parsed);
-  download(JSON.stringify(parsed,null,2)+'\n',mapName||'map.json');status('Mapを出力しました。');
+  download(JSON.stringify(parsed,null,2)+'\n',mapName||'map.json');
+  markMapSaved(persistence,signature(parsed),signature(activeMap));mapState();
+  status('Mapのダウンロードを開始しました。');
 }));
 $('apply').addEventListener('click',()=>run(()=>{
   const parsed=getDraft();validateDefinition(parsed);
   if (raw) {resolve(raw,parsed);}
-  if (!confirmRaw()) return;
-  jsonMode=false;installMap(parsed,mapName||'map.json');tab('map');
+  if (signature(parsed)!==signature(activeMap)&&!confirmRaw()) return;
+  jsonMode=false;installMap(parsed,mapName||'map.json',false);tab('map');
 }));
 $('add-binary').addEventListener('click',()=>run(()=>{
   const offset=Number($('offset').value),type=$('type').value;
   if ($('offset').value==='') {throw Error('Offsetを入力してください。');}
   const field={name:'field_'+offset,offset,type,endian:$('endian').value};
   resolve(raw,{version:1,format:'binary',fields:[field]});appendField(field);
+}));
+$('jump-offset').addEventListener('click',()=>run(()=>{
+  if (!raw||raw.format!=='binary') return;
+  const offset=Number($('offset').value);
+  if (!$('offset').value||!Number.isSafeInteger(offset)||offset<0||offset>=raw.data.length) { throw Error('有効なOffsetを入力してください。'); }
+  previewSelection={offset,length:1};page=Math.floor(offset/PAGE_BYTES);renderInspect();
+}));
+$('clear-raw').addEventListener('click',()=>run(()=>{
+  if (!confirmRaw()) return;
+  raw=null;rawName='';rawSize=0;history=createHistory();rawExported='';comparison=null;compareName='';previewSelection=null;page=0;diffPage=0;
+  reconcile();status('Rawの登録を解除しました。');
+}));
+$('clear-map').addEventListener('click',()=>run(()=>{
+  if (!confirmMap()||!confirmRaw()) return;
+  activeMap=null;draft=null;mapName='';jsonMode=false;dirtyMap=false;persistence=createMapPersistence();mapUndo=[];mapRedo=[];
+  history=createHistory();rawExported='';syncDraft();reconcile();status('Mapの登録を解除しました。');
 }));
 $('prev').addEventListener('click',()=>{page--;renderInspect();});
 $('next').addEventListener('click',()=>{page++;renderInspect();});
@@ -640,9 +814,10 @@ $('redo').addEventListener('click',()=>{stepHistory(history,'redo');renderRaw();
 $('reset').addEventListener('click',()=>{if(confirmRaw()){history=createHistory();renderRaw();}});
 $('export').addEventListener('click',()=>run(()=>{
   download(modify(raw,activeMap,history.edits),'modified-'+rawName);
-  status('編集済みコピーを出力しました。元ファイルは変更していません。');
+  rawExported=rawSignature();summary();
+  status('編集済みコピーのダウンロードを開始しました。元ファイルは変更していません。');
 }));
 window.addEventListener('beforeunload',event=>{
-  if (history.edits.size||dirtyMap) {event.preventDefault();event.returnValue='';}
+  if (unsavedRaw()||unsavedMap()) {event.preventDefault();event.returnValue='';}
 });
 tab('setup');renderMap();reconcile();

@@ -1,9 +1,9 @@
 /** @file core.test.mjs @brief Core regression checks. */
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {openRaw,resolve,modify,validateDefinition,parseValue,formatValue} from '../core.mjs';
+import {openRaw,resolve,modify,validateDefinition,inspectDefinition,parseValue,formatValue} from '../core.mjs';
 import {createSample} from '../samples.mjs';
-import {createHistory,recordEdit,stepHistory,compareRaw} from '../workspace.mjs';
+import {createHistory,recordEdit,stepHistory,compareRaw,createMapPersistence,isMapUnsaved,markMapSaved,markMapApplied} from '../workspace.mjs';
 test('binary safe editing',()=>{
   const raw=openRaw('binary',Uint8Array.of(100,0,232,3,0,0,1,5,99));
   const map={version:1,format:'binary',fields:[{name:'HP',offset:0,type:'u16',endian:'le'},{name:'Gold',offset:2,type:'u32',endian:'le'},{name:'Flag',offset:6,type:'bool'}]};
@@ -77,4 +77,51 @@ test('bounded binary and JSON differences',()=>{
   assert.equal(result.rows[0].token.type,'number');
   assert.equal(result.rows[2].before,undefined);
   assert.throws(()=>compareRaw(a,x));
+});
+
+test('integer lexemes, underflow, JSON precision and signed zero',()=>{
+  for (const value of ['1.00000000000000001','1e-999','0.999999999999999999','-0.00000000000000001']) {
+    assert.throws(()=>parseValue({type:'u32'},value,'binary'));
+  }
+  for (const [value,expected] of [['1.00',1],['100e-2',1],['0xFF',255],['0b101',5],['0e-999',0]]) {
+    assert.equal(parseValue({type:'u32'},value,'binary'),expected);
+  }
+  assert.throws(()=>parseValue({type:'f32'},'1e-100','binary'));
+  assert.throws(()=>parseValue({type:'number'},'0.1234567890123456789','json'));
+  assert.equal(parseValue({type:'number'},'0.10','json'),0.1);
+  const raw=openRaw('json','{"x":1,"precise":1.00000000000000001}');
+  const map={version:1,format:'json',fields:[{name:'x',path:['x'],type:'number'},{name:'p',path:['precise'],type:'number'}]};
+  assert.equal(resolve(raw,map)[1].readOnly,true);
+  assert.equal(modify(raw,map,new Map([['x','-0']])),'{"x":-0,"precise":1.00000000000000001}');
+});
+test('JSON structural and semantic differences',()=>{
+  const before=openRaw('json','{"a":{},"x":"A","n":1.00,"z":9007199254740992}');
+  const after=openRaw('json','{"a":[],"x":"\\u0041","n":1e0,"z":9007199254740993,"new":{}}');
+  const result=compareRaw(before,after);
+  assert.equal(result.count,3);
+  assert.equal(result.rows[0].location,'["a"]');
+  assert.equal(result.rows[0].token,undefined);
+  assert.equal(result.rows[1].location,'["z"]');
+  assert.equal(result.rows[2].location,'["new"]');
+});
+test('Map application and export are independent',()=>{
+  const state=createMapPersistence();
+  markMapSaved(state,'A','A');
+  assert.equal(isMapUnsaved(state,'A','A',true),false);
+  assert.equal(isMapUnsaved(state,'A','B',true),true);
+  markMapApplied(state,'B','A');
+  assert.equal(isMapUnsaved(state,'B','B',true),true);
+  markMapSaved(state,'B','B');
+  assert.equal(isMapUnsaved(state,'B','B',true),false);
+  assert.equal(isMapUnsaved(state,'B',null,true),true);
+  markMapSaved(state,'C','B');
+  assert.equal(isMapUnsaved(state,'B','C',true),false);
+});
+test('row-level Map validation separates compatibility and definition errors',()=>{
+  const raw=openRaw('binary',Uint8Array.of(1,2,3));
+  const map={version:1,format:'binary',fields:[{name:'a',offset:0,type:'u16',endian:'le'},{name:'b',offset:1,type:'u8'},{name:'c',offset:10,type:'u8'}]};
+  const report=inspectDefinition(map,raw);
+  assert.equal(report.errors.size,2);
+  assert.equal(report.compatibility.size,1);
+  assert.equal(inspectDefinition({...map,fields:[map.fields[2]]}).error,'');
 });
