@@ -9,22 +9,40 @@
 <script type="module" src="./app.mjs"></script>
 </head>
 <body>
-<header><h1>modit<span>.</span></h1><p>Inspect. Map. Modify.</p><button id="sample">サンプル</button></header>
+<svg class="icon-library" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="icon-flask" viewBox="0 0 24 24"><path d="M9 3h6m-5 0v7l-6 9a1.3 1.3 0 0 0 1 2h14a1.3 1.3 0 0 0 1-2l-6-9V3M7 15h10"/></symbol>
+  <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v2M3 7v13h16l3-10H6L3 20"/></symbol>
+  <symbol id="icon-link" viewBox="0 0 24 24"><path d="M10 13a4 4 0 0 0 6 0l4-4a4.2 4.2 0 0 0-6-6l-2 2m2 6a4 4 0 0 0-6 0l-4 4a4.2 4.2 0 0 0 6 6l2-2"/></symbol>
+  <symbol id="icon-clipboard" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M8 4H5a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-3M12 9v7m-3-3 3 3 3-3"/></symbol>
+  <symbol id="icon-save" viewBox="0 0 24 24"><path d="M4 3h13l4 4v14H3V3zM7 3v6h10V3M7 21v-8h10v8"/></symbol>
+  <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
+  <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="icon-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18"/></symbol>
+  <symbol id="icon-edit" viewBox="0 0 24 24"><path d="m15 5 4 4M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1z"/></symbol>
+  <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="icon-left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+  <symbol id="icon-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="icon-reset" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.6 7.4M3 4v7h7"/></symbol>
+  <symbol id="icon-filter" viewBox="0 0 24 24"><path d="M3 4h18l-7 8v6l-4 2v-8z"/></symbol>
+  <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4"/></symbol>
+</svg>
+<header><h1>modit<span>.</span></h1><p>Inspect. Map. Modify.</p><button id="sample" type="button" class="icon-button" title="サンプルを開く" aria-label="サンプルを開く"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-flask"></use></svg></button></header>
 <main>
 <section class="sources">
 <article id="drop"><h2>RawData</h2><p id="raw-info">未読み込み · ファイルをドロップできます</p>
-<div class="bar"><label>形式 <select id="format"><option value="binary">Binary</option><option value="json">JSON</option></select></label><label>ファイル <input id="raw-file" type="file"></label></div>
-<div class="bar"><input id="url" type="url" placeholder="https://… (CORS対応)" aria-label="RawData URL"><button id="fetch">取得</button></div>
-<textarea id="paste" rows="2" placeholder="JSON / HEX（例: 64 00）" aria-label="貼り付け"></textarea><button id="paste-load">貼り付けを読み込む</button></article>
-<article><h2>MappingData</h2><p id="map-info">未適用</p><div class="bar"><label>JSON <input id="map-file" type="file" accept=".json,application/json"></label><button id="save-map">定義を保存</button></div><p class="muted">Mapタブで定義を作成・編集できます。</p></article>
+<div class="bar"><label>形式 <select id="format"><option value="binary">Binary</option><option value="json">JSON</option></select></label><button id="open-raw" type="button" class="icon-button" title="RawDataファイルを開く" aria-label="RawDataファイルを開く"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-folder"></use></svg></button><input id="raw-file" type="file" hidden></div>
+<div class="bar"><input id="url" type="url" placeholder="https://… (CORS対応)" aria-label="RawData URL"><button id="fetch" type="button" class="icon-button" title="URLからRawDataを取得" aria-label="URLからRawDataを取得"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-link"></use></svg></button></div>
+<textarea id="paste" rows="2" placeholder="JSON / HEX（例: 64 00）" aria-label="貼り付け"></textarea><button id="paste-load" type="button" class="icon-button" title="貼り付けたRawDataを読み込む" aria-label="貼り付けたRawDataを読み込む"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-clipboard"></use></svg></button></article>
+<article><h2>MappingData</h2><p id="map-info">未適用</p><div class="bar"><button id="open-map" type="button" class="icon-button" title="MappingData（JSON）を開く" aria-label="MappingData（JSON）を開く"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-folder"></use></svg></button><input id="map-file" type="file" accept=".json,application/json" hidden><button id="save-map" type="button" class="icon-button" title="MappingDataを保存" aria-label="MappingDataを保存"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-save"></use></svg></button></div><p class="muted">Mapタブで定義を作成・編集できます。</p></article>
 </section>
 <div id="status" role="status" aria-live="polite">RawDataを読み込むか、サンプルを開いてください。</div>
-<nav aria-label="作業モード"><button data-tab="inspect">Inspect</button><button data-tab="map">Map</button><button data-tab="modify">Modify</button></nav>
+<nav aria-label="作業モード"><button type="button" data-tab="inspect" class="icon-label"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-search"></use></svg><span>Inspect</span></button><button type="button" data-tab="map" class="icon-label"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-code"></use></svg><span>Map</span></button><button type="button" data-tab="modify" class="icon-label"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-edit"></use></svg><span>Modify</span></button></nav>
 <section id="inspect" class="panel"><h2>Inspect</h2><p class="muted">元データの構造を表示します。</p>
-<div id="binary-tools" class="bar" hidden><label>Offset (10進) <input id="offset" type="number" min="0" value="0"></label><label>型 <select id="type"></select></label><label>Endian <select id="endian"><option value="le">Little</option><option value="be">Big</option></select></label><button id="add-binary">定義に追加</button></div>
-<div class="bar"><button id="prev">前へ</button><span id="page"></span><button id="next">次へ</button></div><div id="inspection"></div></section>
-<section id="map" class="panel" hidden><h2>Map</h2><p class="muted">JSON定義を編集して適用します。</p><textarea id="definition" rows="18" spellcheck="false" aria-label="MappingData JSON"></textarea><div class="bar"><button id="apply" class="primary">適用</button></div></section>
-<section id="modify" class="panel" hidden><h2>Modify</h2><div class="bar"><input id="search" type="search" placeholder="名前・位置を検索" aria-label="検索"><label><input id="changed" type="checkbox">変更のみ</label><button id="reset">全変更を破棄</button><button id="export" class="primary">RawDataを出力</button></div><p id="summary" class="muted"></p><div class="table-wrap"><table><thead><tr><th>項目</th><th>位置</th><th>型</th><th>元の値</th><th>編集値</th><th>状態</th></tr></thead><tbody id="fields"></tbody></table></div></section>
+<div id="binary-tools" class="bar" hidden><label>Offset (10進) <input id="offset" type="number" min="0" value="0"></label><label>型 <select id="type"></select></label><label>Endian <select id="endian"><option value="le">Little</option><option value="be">Big</option></select></label><button id="add-binary" type="button" class="icon-button" title="MappingDataに項目を追加" aria-label="MappingDataに項目を追加"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-plus"></use></svg></button></div>
+<div class="bar"><button id="prev" type="button" class="icon-button" title="前のページ" aria-label="前のページ"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-left"></use></svg></button><span id="page"></span><button id="next" type="button" class="icon-button" title="次のページ" aria-label="次のページ"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-right"></use></svg></button></div><div id="inspection"></div></section>
+<section id="map" class="panel" hidden><h2>Map</h2><p class="muted">JSON定義を編集して適用します。</p><textarea id="definition" rows="18" spellcheck="false" aria-label="MappingData JSON"></textarea><div class="bar"><button id="apply" type="button" class="primary icon-label"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-check"></use></svg><span>適用</span></button></div></section>
+<section id="modify" class="panel" hidden><h2>Modify</h2><div class="bar"><div class="search-field"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-search"></use></svg><input id="search" type="search" placeholder="名前・位置を検索" aria-label="項目名・位置を検索"></div><label class="filter-control" title="変更された項目だけを表示"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-filter"></use></svg><input id="changed" type="checkbox">変更のみ</label><button id="reset" type="button" class="icon-button" title="すべての編集値を破棄" aria-label="すべての編集値を破棄"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-reset"></use></svg></button><button id="export" type="button" class="icon-button primary" title="編集済みRawDataをダウンロード" aria-label="編集済みRawDataをダウンロード"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><use href="#icon-download"></use></svg></button></div><p id="summary" class="muted"></p><div class="table-wrap"><table><thead><tr><th>項目</th><th>位置</th><th>型</th><th>元の値</th><th>編集値</th><th>状態</th></tr></thead><tbody id="fields"></tbody></table></div></section>
 </main>
 <footer>ブラウザ内処理 · データのアップロードなし · URL取得先には取得リクエストが送信されます</footer>
 </body></html>

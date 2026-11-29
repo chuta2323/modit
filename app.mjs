@@ -151,7 +151,11 @@ function renderInspect() {
       const row=body.insertRow();
       cell(row,JSON.stringify(token.path));cell(row,token.type);cell(row,token.raw);
       const button=document.createElement('button');
-      button.textContent='追加';
+      button.type='button';
+      button.className='icon-button';
+      button.title='MappingDataに項目を追加';
+      button.setAttribute('aria-label','MappingDataに項目を追加: '+JSON.stringify(token.path));
+      button.append($('add-binary').querySelector('svg').cloneNode(true));
       button.addEventListener('click',()=>run(()=>addField({name:JSON.stringify(token.path),path:token.path,type:token.type})));
       cell(row).append(button);
     }
@@ -231,6 +235,8 @@ function download(data,name) {
 }
 for (const type of Object.keys(TYPES)) { $('type').add(new Option(type,type)); }
 for (const button of document.querySelectorAll('[data-tab]')) { button.addEventListener('click',()=>tab(button.dataset.tab)); }
+$('open-raw').addEventListener('click',()=>{if (!busy) { $('raw-file').click(); }});
+$('open-map').addEventListener('click',()=>{if (!busy) { $('map-file').click(); }});
 $('raw-file').addEventListener('change',event=>{
   const file=event.target.files[0];const format=$('format').value;event.target.value='';
   if (file) { run(async()=>load(await readFile(file),file.name,format)); }
