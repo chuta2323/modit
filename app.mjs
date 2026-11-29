@@ -1,5 +1,5 @@
 /** @file app.mjs @brief Three-workspace browser interface. */
-import {TYPES,openRaw,resolve,validateDefinition,inspectDefinition,formatValue,parseValue,modify} from './core.mjs';
+import {TYPES,openRaw,resolve,validateDefinition,inspectDefinition,formatValue,editingRadix,normalizeRadixInput,parseOffset,parseValue,modify} from './core.mjs';
 import {createSample} from './samples.mjs';
 import {createHistory,recordEdit,stepHistory,compareRaw,createMapPersistence,isMapUnsaved,markMapSaved,markMapApplied} from './workspace.mjs';
 
@@ -16,6 +16,7 @@ let persistence=createMapPersistence(),rawExported='',previewSelection=null;
 let mapUndo=[],mapRedo=[];
 const MAX_MAP_HISTORY=30;
 const MAX_MAP_HISTORY_CHARS=8*1024*1024;
+let selectedMapIndex=-1,statusTimer=null;
 
 /** @brief Display feedback.
  * @param [in] message Status text. @param [in] error Error state.
@@ -23,6 +24,11 @@ const MAX_MAP_HISTORY_CHARS=8*1024*1024;
 function status(message,error=false) {
   $('status').textContent=message;
   $('status').classList.toggle('error',error);
+  $('status-wrap').hidden=false;
+  clearTimeout(statusTimer);
+  if (!error) {
+    statusTimer=setTimeout(()=>{$('status-wrap').hidden=true;},4500);
+  }
 }
 /** @brief Run a user operation and surface failures.
  * @param [in] action User operation.
@@ -41,6 +47,7 @@ function tab(name) {
     button.setAttribute('aria-current',String(active));
     $(button.dataset.tab).hidden=!active;
   }
+  for (const menu of document.querySelectorAll('.operation-menu')) { menu.open=false; }
 }
 /** @brief Serialize a Map for comparison.
  * @param [in] value Definition or null.
@@ -147,7 +154,7 @@ function installMap(definition,name,imported=true) {
   if (imported) {
     persistence=createMapPersistence();
     markMapSaved(persistence,next,next);
-    mapUndo=[];mapRedo=[];
+    mapUndo=[];mapRedo=[];selectedMapIndex=-1;
   } else {
     markMapApplied(persistence,next,previous);
   }
@@ -311,10 +318,17 @@ function mapState() {
   $('clear-raw').disabled=!raw;
   $('clear-map').disabled=!activeMap&&!draft;
   if (!jsonMode) {
-    for (const [i,row] of Array.from($('map-fields').rows).entries()) {
+    for (const row of Array.from($('map-fields').rows)) {
+      if (row.dataset.mapIndex===undefined) continue;
+      const i=Number(row.dataset.mapIndex);
       const message=report?.errors.get(i)||report?.compatibility.get(i)||'';
       row.dataset.invalid=String(!!message);
-      row.cells[row.cells.length-2].textContent=message;
+      const label=row.querySelector('.map-name');
+      const note=row.querySelector('.map-row-error');
+      if (label) { label.textContent=String(draft.fields[i].name||'（名称未設定）'); }
+      if (note) { note.textContent=message; }
+      row.cells[1].textContent=mapPosition(draft.fields[i]);
+      row.cells[2].textContent=draft.fields[i].type;
     }
   }
   updateIndicators();
@@ -337,6 +351,7 @@ function stepMap(direction) {
   to.push({draft:structuredClone(draft),jsonMode,text:$('definition').value});
   draft=snapshot.draft;jsonMode=snapshot.jsonMode;
   $('definition').value=snapshot.text;
+  selectedMapIndex=-1;
   renderMap();
 }
 /** @brief Update a field in the draft and preserve other properties.
@@ -358,7 +373,7 @@ function setField(field,key,value) {
 function renderMap() {
   $('map-table').hidden=jsonMode;
   $('definition').hidden=!jsonMode;
-  $('toggle-editor').querySelector('span').textContent=jsonMode?'表':'JSON';
+  $('toggle-editor').querySelector('span').textContent=jsonMode?'表形式編集':'JSON直接編集';
   $('toggle-editor').title=jsonMode?'表形式編集に切り替える':'JSON直接編集に切り替える';
   $('toggle-editor').setAttribute('aria-label',$('toggle-editor').title);
   const body=$('map-fields');
@@ -367,14 +382,36 @@ function renderMap() {
   const binary=draft.format==='binary';
   for (const [index,field] of draft.fields.entries()) {
     const row=body.insertRow();
+    row.dataset.mapIndex=String(index);
+    const nameCell=cell(row);
+    const name=document.createElement('div');name.className='map-name';nameCell.append(name);
+    const note=document.createElement('small');note.className='map-row-error';nameCell.append(note);
+    cell(row,mapPosition(field));cell(row,field.type);
+    const actions=cell(row);actions.className='map-list-action';
+    const edit=iconButton('map-undo','項目の詳細設定',()=>{
+      selectedMapIndex=selectedMapIndex===index?-1:index;
+      renderMap();
+      const detail=$('map-fields').querySelector('.map-detail');
+      if (detail) { detail.querySelector('input')?.focus(); }
+    });
+    edit.querySelector('use').setAttribute('href','#icon-edit');
+    edit.setAttribute('aria-expanded',String(selectedMapIndex===index));
+    actions.append(edit);
+    if (selectedMapIndex!==index) continue;
+    const detailRow=body.insertRow();
+    const detailCell=cell(detailRow);detailCell.colSpan=4;detailCell.className='map-detail';
+    const grid=document.createElement('div');grid.className='detail-grid';detailCell.append(grid);
     const label='項目 '+(index+1)+' ';
-    /** @brief Add a draft property control.
+    /** @brief Append a labeled field editor.
      * @param [in] key Property. @param [in] type Control type. @param [in] value Initial value.
-     * @param [in] options Select choices. @param [in] parse Value converter. @return Control.
+     * @param [in] options Choices. @param [in] parse Converter. @param [in] caption Label. @return Control.
      */
-    function add(key,type,value,options=[],parse=v=>v) {
-      const input=control(type,value,label+key,options);
-      cell(row).append(input);
+    function add(key,type,value,options=[],parse=v=>v,caption=key) {
+      const input=control(type,value,label+caption,options);
+      const wrapper=document.createElement('label');wrapper.className='detail-field';
+      if (key==='name'||key==='path'||key==='enum') { wrapper.classList.add('wide'); }
+      const title=document.createElement('span');title.textContent=caption;
+      wrapper.append(title,input);grid.append(wrapper);
       let recorded=false;
       input.addEventListener('focus',()=>{recorded=false;});
       input.addEventListener(type==='select'||type==='checkbox'?'change':'input',()=>{
@@ -382,64 +419,59 @@ function renderMap() {
         setField(field,key,parse(type==='checkbox'?input.checked:input.value));
         if (key==='type') {
           const numeric=binary?['u8','i8','u16','i16','u32','i32'].includes(field.type):field.type==='number';
-          if (!numeric) {
-            delete field.display;
-            delete field.enum;
-          }
-          if (binary&&TYPES[field.type]?.[1]>1) {
-            field.endian=field.endian||'le';
-          } else {
-            delete field.endian;
-          }
-          syncDraft();
-          renderMap();
+          if (!numeric) { delete field.display;delete field.enum; }
+          if (binary&&TYPES[field.type]?.[1]>1) { field.endian=field.endian||'le'; }
+          else { delete field.endian; }
+          syncDraft();renderMap();
         }
       });
       return input;
     }
-    add('name','text',field.name);
+    add('name','text',field.name,[],v=>v,'Name');
     if (binary) {
-      add('offset','text',field.offset,[],v=>v.trim()===''?'':Number.isSafeInteger(Number(v))?Number(v):v);
+      add('offset','text',field.offset,[],v=>Number.isSafeInteger(parseOffset(v))?parseOffset(v):v,'Offset (DEC / HEX)');
     } else {
-      add('path','text',Array.isArray(field.path)?JSON.stringify(field.path):field.path,[],v=>{try{return JSON.parse(v);}catch{return v;}});
+      add('path','text',Array.isArray(field.path)?JSON.stringify(field.path):field.path,[],v=>{try{return JSON.parse(v);}catch{return v;}},'Path (JSON)');
     }
     const types=binary?Object.keys(TYPES):JSON_TYPES;
-    add('type','select',field.type,types.map(t=>[t,t]));
+    add('type','select',field.type,types.map(t=>[t,t]),v=>v,'Type');
     if (binary&&TYPES[field.type]?.[1]>1) {
-      add('endian','select',field.endian??'', [['','—'],['le','LE'],['be','BE']],v=>v||undefined);
-    } else {
-      cell(row,'—');
+      add('endian','select',field.endian??'',[['','—'],['le','Little'],['be','Big']],v=>v||undefined,'Endian');
     }
-    add('group','text',field.group,[],v=>v||undefined);
+    add('group','text',field.group,[],v=>v||undefined,'Group');
     const numeric=binary?['u8','i8','u16','i16','u32','i32'].includes(field.type):field.type==='number';
     if (numeric) {
-      add('display','select',field.display||'dec',[['dec','DEC'],['hex','HEX'],['bin','BIN']],v=>v==='dec'?undefined:v);
-      add('enum','text',field.enum===undefined?'':typeof field.enum==='string'?field.enum:JSON.stringify(field.enum),[],v=>{if(!v.trim())return undefined;try{return JSON.parse(v);}catch{return v;}});
-    } else {
-      cell(row,'—');cell(row,'—');
+      add('display','select',field.display||'dec',[['dec','DEC'],['hex','HEX'],['bin','BIN']],v=>v==='dec'?undefined:v,'編集基数');
+      add('enum','textarea',field.enum===undefined?'':typeof field.enum==='string'?field.enum:JSON.stringify(field.enum),[],v=>{if(!v.trim())return undefined;try{return JSON.parse(v);}catch{return v;}},'Enum (JSON)');
     }
-    add('readOnly','checkbox',field.readOnly,[],v=>v||undefined);
-    cell(row).className='map-row-error';
-    const actions=cell(row);actions.className='map-actions';
+    add('readOnly','checkbox',field.readOnly,[],v=>v||undefined,'読取専用');
+    const tools=document.createElement('div');tools.className='bar detail-actions';detailCell.append(tools);
     const locate=iconButton('jump-offset','Raw Previewの対応位置へ移動',()=>run(()=>jumpToField(field)));
-    locate.disabled=!raw||raw.format!==draft.format;
-    actions.append(locate);
+    locate.disabled=!raw||raw.format!==draft.format;tools.append(locate);
     for (const [delta,source,label] of [[-1,'prev','項目を上へ'],[1,'next','項目を下へ']]) {
       const move=iconButton(source,label,()=>{
         if (index+delta<0||index+delta>=draft.fields.length) return;
         rememberMap();
         [draft.fields[index],draft.fields[index+delta]]=[draft.fields[index+delta],draft.fields[index]];
-        syncDraft();renderMap();
+        selectedMapIndex=index+delta;syncDraft();renderMap();
       });
       move.querySelector('use').setAttribute('href',delta<0?'#icon-up':'#icon-down');
-      move.disabled=index+delta<0||index+delta>=draft.fields.length;
-      actions.append(move);
+      move.disabled=index+delta<0||index+delta>=draft.fields.length;tools.append(move);
     }
-    const remove=iconButton('reset','項目を削除',()=>{rememberMap();draft.fields.splice(index,1);syncDraft();renderMap();});
-    remove.querySelector('use').setAttribute('href','#icon-trash');
-    actions.append(remove);
+    const remove=iconButton('reset','項目を削除',()=>{
+      rememberMap();draft.fields.splice(index,1);selectedMapIndex=-1;syncDraft();renderMap();
+    });
+    remove.querySelector('use').setAttribute('href','#icon-trash');tools.append(remove);
   }
   mapState();
+}
+/** @brief Display a draft position.
+ * @param [in] field Draft field.
+ * @return Position label.
+ */
+function mapPosition(field) {
+  if (draft.format==='binary') return Number.isSafeInteger(field.offset)?'0x'+field.offset.toString(16).toUpperCase():String(field.offset??'');
+  return Array.isArray(field.path)?JSON.stringify(field.path):String(field.path??'');
 }
 /** @brief Append a field to the Map draft.
  * @param [in] field Proposed field.
@@ -467,6 +499,7 @@ function appendField(field) {
     field.name=base+' '+suffix++;
   }
   draft.fields.push(field);
+  selectedMapIndex=draft.fields.length-1;
   dirtyMap=true;syncDraft();renderMap();tab('map');
 }
 /** @brief Format a field location.
@@ -480,7 +513,12 @@ function position(field) {
  */
 function representation(field) {
   const value=$('representation').value;
-  return value==='map'?field.display||'dec':value;
+  const requested=value==='map'?field.display||'dec':value;
+  const saved=history.edits.get(field.name);
+  if (field.type==='number'&&saved!==undefined) {
+    try { return editingRadix({...field,value:parseValue(field,saved,raw.format)},requested); } catch {}
+  }
+  return editingRadix(field,requested);
 }
 /** @brief Validate pending Raw changes and update toolbar. */
 function summary() {
@@ -490,7 +528,7 @@ function summary() {
   }
   const ready=raw&&activeMap&&!mapError;
   $('summary').textContent=mapError?'RawとMapが適合しません: '+mapError:!ready?'SetupでRawとMapを登録してください。':fields.length+' 項目 / '+history.edits.size+' 変更 / '+invalid+' エラー';
-  $('summary').classList.toggle('error',!!mapError);
+  $('summary').classList.toggle('error',!!mapError||invalid>0);
   $('export').disabled=!ready||invalid>0;
   $('undo').disabled=!history.undo.length;
   $('redo').disabled=!history.redo.length;
@@ -520,19 +558,23 @@ function renderRaw() {
     }
     if (group||groups.size>1) {
       const row=body.insertRow();row.className='group-row';
-      const th=document.createElement('th');th.colSpan=6;row.append(th);
+      const th=document.createElement('th');th.colSpan=2;row.append(th);
       const button=document.createElement('button');button.type='button';button.textContent=(collapsed.has(group)?'▸ ':'▾ ')+(group||'その他')+' ('+items.length+')';
       button.setAttribute('aria-expanded',String(!collapsed.has(group)));
       button.addEventListener('click',()=>{if(collapsed.has(group)){collapsed.delete(group);}else{collapsed.add(group);}renderRaw();});
       th.append(button);
-      if (collapsed.has(group)) continue;
+      if (collapsed.has(group)&&!query&&!$('changed').checked) continue;
     }
     for (const f of items) {
       const row=body.insertRow();
       const rep=representation(f);
-      const original=formatValue(f.value,rep);
+      const original=f.readOnly&&raw.format==='json'&&f.type==='number'?raw.tokens.get(JSON.stringify(f.path)).raw:formatValue(f.value,rep);
       const originalLabel=f.enum&&Object.hasOwn(f.enum,String(f.value))?f.enum[String(f.value)]+' ('+original+')':original;
-      cell(row,f.name);cell(row,position(f));cell(row,f.type);cell(row,originalLabel);
+      const nameCell=cell(row,f.name);
+      nameCell.className='raw-name';
+      const meta=document.createElement('small');meta.className='raw-meta';meta.textContent=position(f)+' · '+f.type;
+      meta.hidden=!$('raw-details').checked;nameCell.append(meta);
+      const oldValue=document.createElement('small');oldValue.className='raw-original';nameCell.append(oldValue);
       const bool=f.type==='bool'||f.type==='boolean';
       const saved=history.edits.get(f.name);
       let input;
@@ -551,11 +593,17 @@ function renderRaw() {
         input=control(bool?'checkbox':f.type==='string'?'textarea':'text',value,f.name);
       }
       input.disabled=f.readOnly;
-      cell(row).append(input);
-      const state=cell(row);
+      const valueCell=cell(row);valueCell.className='raw-value';
+      valueCell.append(input);
+      if (!bool&&!f.enum&&f.type!=='string'&&!f.readOnly) {
+        input.inputMode=rep==='dec'?'decimal':'text';
+        const base=document.createElement('small');base.className='radix-label';base.textContent=rep.toUpperCase();valueCell.append(base);
+      }
+      const state=document.createElement('small');state.className='raw-state';valueCell.append(state);
       /** @brief Refresh validation and dirty state of this row. */
       function refresh() {
         row.dataset.changed=String(history.edits.has(f.name));
+        oldValue.textContent=history.edits.has(f.name)?'元の値: '+originalLabel:'';
         state.classList.remove('error');
         state.textContent=f.readOnly?'読取専用':history.edits.has(f.name)?'変更':'';
         if (history.edits.has(f.name)) {
@@ -564,21 +612,26 @@ function renderRaw() {
         }
       }
       input.addEventListener('change',()=>{
-        const proposed=bool?input.checked:input.value;
+        let proposed=bool?input.checked:input.value;
+        const numeric=!bool&&!f.enum&&f.type!=='string';
+        if (numeric) { proposed=normalizeRadixInput(proposed,rep); }
         let unchanged=proposed===(bool?f.value:f.enum?String(f.value):original);
         if (!unchanged) {
-          try { unchanged=Object.is(parseValue(f,proposed,raw.format),f.value); } catch {}
+          try {
+            const parsed=parseValue(f,proposed,raw.format);
+            unchanged=Object.is(parsed,f.value);
+            if (numeric) { proposed=formatValue(parsed,'dec'); }
+          } catch {}
         }
         recordEdit(history,f.name,unchanged?undefined:proposed);
+        if (numeric) {
+          try { input.value=formatValue(unchanged?f.value:parseValue(f,proposed,raw.format),rep); } catch {}
+        }
         if ($('changed').checked&&!history.edits.has(f.name)) { renderRaw(); }
         else { refresh();summary(); }
       });
       refresh();
     }
-  }
-  for (const th of document.querySelectorAll('[data-sort]')) {
-    const active=th.dataset.sort===sortKey;
-    th.parentElement.setAttribute('aria-sort',active?(ascending?'ascending':'descending'):'none');
   }
   summary();
 }
@@ -722,6 +775,7 @@ $('map-file').addEventListener('change',event=>{
 $('new-map').addEventListener('click',()=>run(()=>{
   if (!confirmMap()) return;
   rememberMap();
+  selectedMapIndex=-1;
   draft={version:1,format:$('format').value,fields:[]};
   dirtyMap=true;jsonMode=false;syncDraft();renderMap();tab('map');
 }));
@@ -771,14 +825,14 @@ $('apply').addEventListener('click',()=>run(()=>{
   jsonMode=false;installMap(parsed,mapName||'map.json',false);tab('map');
 }));
 $('add-binary').addEventListener('click',()=>run(()=>{
-  const offset=Number($('offset').value),type=$('type').value;
+  const offset=parseOffset($('offset').value),type=$('type').value;
   if ($('offset').value==='') {throw Error('Offsetを入力してください。');}
   const field={name:'field_'+offset,offset,type,endian:$('endian').value};
   resolve(raw,{version:1,format:'binary',fields:[field]});appendField(field);
 }));
 $('jump-offset').addEventListener('click',()=>run(()=>{
   if (!raw||raw.format!=='binary') return;
-  const offset=Number($('offset').value);
+  const offset=parseOffset($('offset').value);
   if (!$('offset').value||!Number.isSafeInteger(offset)||offset<0||offset>=raw.data.length) { throw Error('有効なOffsetを入力してください。'); }
   previewSelection={offset,length:1};page=Math.floor(offset/PAGE_BYTES);renderInspect();
 }));
@@ -789,7 +843,7 @@ $('clear-raw').addEventListener('click',()=>run(()=>{
 }));
 $('clear-map').addEventListener('click',()=>run(()=>{
   if (!confirmMap()||!confirmRaw()) return;
-  activeMap=null;draft=null;mapName='';jsonMode=false;dirtyMap=false;persistence=createMapPersistence();mapUndo=[];mapRedo=[];
+  activeMap=null;draft=null;mapName='';jsonMode=false;dirtyMap=false;persistence=createMapPersistence();mapUndo=[];mapRedo=[];selectedMapIndex=-1;
   history=createHistory();rawExported='';syncDraft();reconcile();status('Mapの登録を解除しました。');
 }));
 $('prev').addEventListener('click',()=>{page--;renderInspect();});
@@ -805,10 +859,44 @@ $('diff-prev').addEventListener('click',()=>{diffPage--;renderDiff();});
 $('diff-next').addEventListener('click',()=>{diffPage++;renderDiff();});
 $('search').addEventListener('input',renderRaw);
 $('changed').addEventListener('change',renderRaw);
-$('representation').addEventListener('change',renderRaw);
-for (const button of document.querySelectorAll('[data-sort]')) {
-  button.addEventListener('click',()=>{ascending=sortKey===button.dataset.sort?!ascending:true;sortKey=button.dataset.sort;renderRaw();});
+$('representation').addEventListener('change',()=>{
+  const mode=$('representation').value;
+  $('radix-hint').textContent=mode==='hex'?'HEX: FF または 0xFF（255）。0b＋二進数字はBIN指定。整数以外はDEC。':mode==='bin'?'BIN: 101 または 0b101（5）。整数以外はDEC。':mode==='dec'?'DEC: 255（0xFF / 0b11111111 も入力可能）。':'整数はMap指定の基数で編集。0x / 0b で基数を明示できます。';
+  renderRaw();
+});
+$('raw-details').addEventListener('change',renderRaw);
+$('raw-sort').addEventListener('change',()=>{sortKey=$('raw-sort').value;renderRaw();});
+$('sort-desc').addEventListener('change',()=>{ascending=!$('sort-desc').checked;renderRaw();});
+for (const button of document.querySelectorAll('[data-method]')) {
+  button.addEventListener('click',()=>{
+    for (const item of document.querySelectorAll('[data-method]')) {
+      const active=item===button;
+      item.setAttribute('aria-pressed',String(active));
+      $('method-'+item.dataset.method).hidden=!active;
+    }
+  });
 }
+$('dismiss-status').addEventListener('click',()=>{$('status-wrap').hidden=true;clearTimeout(statusTimer);});
+document.addEventListener('click',event=>{
+  for (const menu of document.querySelectorAll('.operation-menu[open]')) {
+    if (!menu.contains(event.target)) { menu.open=false; }
+  }
+});
+document.addEventListener('keydown',event=>{
+  if (event.key==='Escape') {
+    for (const menu of document.querySelectorAll('.operation-menu[open]')) { menu.open=false; }
+    return;
+  }
+  if (!(event.ctrlKey||event.metaKey)||event.altKey||event.target?.matches('input,textarea,select,[contenteditable]')) return;
+  const mapVisible=!$('map').hidden,rawVisible=!$('raw').hidden;
+  if (!mapVisible&&!rawVisible) return;
+  const key=event.key.toLowerCase();
+  if (key==='z'||key==='y') {
+    event.preventDefault();
+    const redo=key==='y'||event.shiftKey;
+    $(mapVisible?(redo?'map-redo':'map-undo'):(redo?'redo':'undo')).click();
+  }
+});
 $('undo').addEventListener('click',()=>{stepHistory(history,'undo');renderRaw();});
 $('redo').addEventListener('click',()=>{stepHistory(history,'redo');renderRaw();});
 $('reset').addEventListener('click',()=>{if(confirmRaw()){history=createHistory();renderRaw();}});

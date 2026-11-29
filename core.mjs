@@ -355,3 +355,36 @@ export function inspectDefinition(map,raw=null) {
   }
   return {error,rawError,errors,compatibility};
 }
+
+/** @brief Choose an applicable integer radix for a resolved value.
+ * @param [in] field Resolved field.
+ * @param [in] requested Requested display radix.
+ * @return Effective radix; non-integer fields use decimal.
+ */
+export function editingRadix(field,requested) {
+  const integer=['u8','i8','u16','i16','u32','i32'].includes(field.type)||field.type==='number'&&Number.isSafeInteger(field.value);
+  return integer&&['hex','bin'].includes(requested)?requested:'dec';
+}
+
+/** @brief Normalize unprefixed integer input according to the selected radix.
+ * @param [in] input User-entered text.
+ * @param [in] radix Effective radix.
+ * @return Input with an unambiguous base, including invalid text for validation.
+ */
+export function normalizeRadixInput(input,radix) {
+  const text=input.trim();
+  if (radix==='dec'||/^-?0x/i.test(text)||/^-?0b[01]+$/.test(text)||radix==='bin'&&/^-?0b/i.test(text)) return text;
+  const sign=text.startsWith('-')?'-':'';
+  return sign+(radix==='hex'?'0x':'0b')+(sign?text.slice(1):text);
+}
+
+/** @brief Parse a nonnegative safe integer position in DEC or prefixed HEX.
+ * @param [in] input User-entered position.
+ * @return Position, or NaN for invalid input.
+ */
+export function parseOffset(input) {
+  const text=String(input).trim();
+  if (!/^(?:[0-9]+|0x[0-9a-f]+)$/i.test(text)) return NaN;
+  const value=Number(text);
+  return Number.isSafeInteger(value)&&value>=0?value:NaN;
+}

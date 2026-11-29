@@ -1,7 +1,7 @@
 /** @file core.test.mjs @brief Core regression checks. */
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {openRaw,resolve,modify,validateDefinition,inspectDefinition,parseValue,formatValue} from '../core.mjs';
+import {openRaw,resolve,modify,validateDefinition,inspectDefinition,parseValue,formatValue,editingRadix,normalizeRadixInput,parseOffset} from '../core.mjs';
 import {createSample} from '../samples.mjs';
 import {createHistory,recordEdit,stepHistory,compareRaw,createMapPersistence,isMapUnsaved,markMapSaved,markMapApplied} from '../workspace.mjs';
 test('binary safe editing',()=>{
@@ -124,4 +124,24 @@ test('row-level Map validation separates compatibility and definition errors',()
   assert.equal(report.errors.size,2);
   assert.equal(report.compatibility.size,1);
   assert.equal(inspectDefinition({...map,fields:[map.fields[2]]}).error,'');
+});
+
+test('radix editing is unambiguous and offsets are exact',()=>{
+  assert.equal(normalizeRadixInput('FF','hex'),'0xFF');
+  assert.equal(normalizeRadixInput('0B','hex'),'0x0B');
+  assert.equal(normalizeRadixInput('0B10','hex'),'0x0B10');
+  assert.equal(normalizeRadixInput('0b10','hex'),'0b10');
+  assert.equal(normalizeRadixInput('10','hex'),'0x10');
+  assert.equal(parseValue({type:'u16'},normalizeRadixInput('10','hex'),'binary'),16);
+  assert.equal(parseValue({type:'i16'},normalizeRadixInput('-FF','hex'),'binary'),-255);
+  assert.equal(parseValue({type:'u8'},normalizeRadixInput('101','bin'),'binary'),5);
+  assert.equal(parseValue({type:'u8'},normalizeRadixInput('0b11','hex'),'binary'),3);
+  assert.throws(()=>parseValue({type:'u8'},normalizeRadixInput('1.5','hex'),'binary'));
+  assert.throws(()=>parseValue({type:'u8'},normalizeRadixInput('100','hex'),'binary'));
+  assert.equal(editingRadix({type:'f32',value:10},'hex'),'dec');
+  assert.equal(editingRadix({type:'number',value:1.5},'hex'),'dec');
+  assert.equal(editingRadix({type:'number',value:10},'hex'),'hex');
+  assert.equal(parseOffset('0xFF'),255);
+  assert.equal(parseOffset('100'),100);
+  assert.equal(Number.isNaN(parseOffset('1.00000000000000001')),true);
 });
