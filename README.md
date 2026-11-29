@@ -76,7 +76,6 @@ JSONはUTF-8（BOMなし）、pathはキー文字列と配列インデックス�
 node --test test/core.test.mjs
 ```
 
-開発規約: https://github.com/chuta2323/personal-knowledge/blob/main/ai/context/coding-guidelines.md
 
 ## バージョン履歴
 
