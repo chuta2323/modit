@@ -1,5 +1,6 @@
 /** @file app.mjs @brief Browser interface. */
 import {TYPES,openRaw,resolve,parseValue,modify} from './core.mjs';
+import {createSample} from './samples.mjs';
 const MAX_BYTES=8*1024*1024;
 const PAGE_BYTES=512;
 const PAGE_FIELDS=50;
@@ -267,6 +268,12 @@ $('map-file').addEventListener('change',event=>{
     run(async()=>{const text=new TextDecoder('utf-8',{fatal:true}).decode(await readFile(file));JSON.parse(text);$('definition').value=text;tab('map');status('定義を読み込みました。適用してください。');});
   }
 });
+$('download-map-sample').addEventListener('click',()=>run(()=>{
+  const format=$('format').value;
+  const sample=createSample(format);
+  download(JSON.stringify(sample.mapping,null,2)+'\n','mapping-sample-'+format+'.json');
+  status('MappingDataサンプル（'+format+'）を出力しました。');
+}));
 $('save-map').addEventListener('click',()=>run(()=>{
   if (!raw) { throw Error('RawDataが必要です。'); }
   const draft=JSON.parse($('definition').value);resolve(raw,draft);download(JSON.stringify(draft,null,2)+'\n','mapping.json');status('MappingDataを出力しました。');
@@ -288,13 +295,10 @@ $('sample').addEventListener('click',()=>run(()=>{
   if (!canReplace()) return;
   edits.clear();
   const format=$('format').value;
-  if (format==='binary') {
-    load(Uint8Array.of(100,0,232,3,0,0,1,5,255),'sample.dat',format);
-    $('definition').value=JSON.stringify({version:1,format,fields:[{name:'HP',offset:0,type:'u16',endian:'le'},{name:'所持金',offset:2,type:'u32',endian:'le'},{name:'解放状態',offset:6,type:'bool'},{name:'レベル',offset:7,type:'u8'}]},null,2);
-  } else {
-    load(new TextEncoder().encode('{"player":{"hp":100,"name":"Alice","enabled":true},"other":42}\n'),'sample.json',format);
-    $('definition').value=JSON.stringify({version:1,format,fields:[{name:'HP',path:['player','hp'],type:'number'},{name:'名前',path:['player','name'],type:'string'},{name:'有効',path:['player','enabled'],type:'boolean'}]},null,2);
-  }
+  const sample=createSample(format);
+  const bytes=format==='json'?new TextEncoder().encode(sample.data):sample.data;
+  load(bytes,sample.fileName,format);
+  $('definition').value=JSON.stringify(sample.mapping,null,2);
   apply();
 }));
 window.addEventListener('beforeunload',event=>{if(edits.size){event.preventDefault();event.returnValue='';}});

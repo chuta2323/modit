@@ -2,6 +2,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {openRaw,resolve,modify} from '../core.mjs';
+import {createSample} from '../samples.mjs';
 test('binary safe editing',()=>{
   const raw=openRaw('binary',Uint8Array.of(100,0,232,3,0,0,1,5,99));
   const map={version:1,format:'binary',fields:[{name:'HP',offset:0,type:'u16',endian:'le'},{name:'Gold',offset:2,type:'u32',endian:'le'},{name:'Flag',offset:6,type:'bool'}]};
@@ -22,4 +23,17 @@ test('JSON exact source preservation',()=>{
   assert.throws(()=>modify(raw,map,new Map([['Huge','2']])));
   assert.throws(()=>openRaw('json','{"x":1,"x":2}'));
   assert.throws(()=>resolve(raw,{...map,fields:[{name:'missing',path:['missing'],type:'number'}]}));
+});
+
+test('downloadable sample definitions match their raw data',()=>{
+  for (const format of ['binary','json']) {
+    const sample=createSample(format);
+    const raw=openRaw(format,sample.data);
+    const mapping=JSON.parse(JSON.stringify(sample.mapping));
+    const fields=resolve(raw,mapping);
+    assert.deepEqual(fields.map(field=>field.value),format==='binary'?[100,1000,true,5]:[100,'Alice',true]);
+    const fresh=createSample(format);
+    sample.mapping.fields[0].name='changed';
+    assert.equal(fresh.mapping.fields[0].name,'HP');
+  }
 });

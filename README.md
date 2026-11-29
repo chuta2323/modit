@@ -21,6 +21,8 @@ GitHub PagesのSettings → Pages → Deploy from a branch → main / (root) を
 
 ## MappingData v1
 
+RawDataの形式をBinaryまたはJSONに選択し、MappingData欄の「サンプル」（ダウンロードアイコン）から、対応する定義のJSONファイルを取得できます。RawDataの読み込みは不要です。ダウンロードは現在の作業内容を変更しません。ヘッダーのフラスコアイコンで開く動作確認用サンプルと同じ定義です。実データに合わせて項目名・offset/path・typeなどを編集して利用してください。
+
 ```json
 {"version":1,"format":"binary","fields":[{"name":"HP","offset":0,"type":"u16","endian":"le"},{"name":"Unlocked","offset":2,"type":"bool"}]}
 ```
