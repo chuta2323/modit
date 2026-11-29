@@ -1,41 +1,35 @@
-/** @file app.mjs @brief Browser interface. */
-import {TYPES,openRaw,resolve,parseValue,modify} from './core.mjs';
+/** @file app.mjs @brief Three-workspace browser interface. */
+import {TYPES,openRaw,resolve,validateDefinition,formatValue,parseValue,modify} from './core.mjs';
 import {createSample} from './samples.mjs';
-const MAX_BYTES=8*1024*1024;
-const PAGE_BYTES=512;
-const PAGE_FIELDS=50;
-const $=id=>document.getElementById(id);
-let raw=null;
-let fileName='raw.dat';
-let mapping=null;
-let fields=[];
-let edits=new Map();
-let page=0;
-let busy=false;
+import {createHistory,recordEdit,stepHistory,compareRaw} from './workspace.mjs';
 
-/** @brief Display operation feedback.
- * @param [in] message Status message. @param [in] error Error state.
+const MAX_BYTES = 8*1024*1024;
+const PAGE_BYTES = 512;
+const PAGE_FIELDS = 50;
+const JSON_TYPES = ['string','number','boolean','null'];
+const $ = id=>document.getElementById(id);
+let raw=null,rawName='',rawSize=0,activeMap=null,mapName='',draft=null,fields=[],mapError='';
+let history=createHistory(),comparison=null,compareName='',page=0,diffPage=0;
+let sortKey='',ascending=true,jsonMode=false,busy=false,dirtyMap=false;
+const collapsed=new Set();
+
+/** @brief Display feedback.
+ * @param [in] message Status text. @param [in] error Error state.
  */
 function status(message,error=false) {
   $('status').textContent=message;
   $('status').classList.toggle('error',error);
 }
-/** @brief Execute one operation and report errors.
- * @param [in] action Operation.
+/** @brief Run a user operation and surface failures.
+ * @param [in] action User operation.
  */
 function run(action) {
   if (busy) return;
   busy=true;
   Promise.resolve().then(action).catch(error=>status(error.message,true)).finally(()=>{busy=false;});
 }
-/** @brief Confirm replacement of pending edits.
- * @retval true Continue. @retval false Cancel.
- */
-function canReplace() {
-  return edits.size===0||confirm('編集値を破棄して続行しますか？');
-}
-/** @brief Select one panel.
- * @param [in] name Panel identifier.
+/** @brief Switch workspace without changing data.
+ * @param [in] name Workspace.
  */
 function tab(name) {
   for (const button of document.querySelectorAll('[data-tab]')) {
@@ -44,263 +38,611 @@ function tab(name) {
     $(button.dataset.tab).hidden=!active;
   }
 }
-/** @brief Load and validate raw input.
- * @param [in] bytes Input bytes. @param [in] name File name. @param [in] format Data format.
+/** @brief Check whether existing edits may be replaced.
+ * @retval true Continue. @retval false Cancel.
  */
-function load(bytes,name,format) {
-  if (bytes.length>MAX_BYTES) { throw Error('上限は8 MiBです。'); }
-  const documentData=openRaw(format,format==='json'?new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes):bytes);
-  if (!canReplace()) return;
-  raw=documentData;
-  fileName=name;
-  mapping=null;
-  fields=[];
-  edits.clear();
-  page=0;
-  $('format').value=format;
-  $('raw-info').textContent=name+' · '+bytes.length+' bytes · '+format;
-  $('map-info').textContent='未適用';
-  $('definition').value=JSON.stringify({version:1,format,fields:[]},null,2);
-  renderInspect();
-  renderModify();
-  tab('inspect');
-  status('RawDataを読み込みました。');
+function confirmRaw() {
+  return history.edits.size===0||confirm('Rawの編集内容を破棄しますか？');
 }
-/** @brief Read a size-bounded local file.
- * @param [in] file File. @return Byte array.
+/** @brief Check whether a Map draft may be replaced.
+ * @retval true Continue. @retval false Cancel.
+ */
+function confirmMap() {
+  return !dirtyMap||confirm('未適用のMap編集を破棄しますか？');
+}
+/** @brief Resolve current registrations without destroying either input. */
+function reconcile() {
+  fields=[];
+  mapError='';
+  if (raw&&activeMap) {
+    try {
+      fields=resolve(raw,activeMap);
+    } catch(error) {
+      mapError=error.message;
+    }
+  }
+  $('raw-info').textContent=raw?rawName+' · '+raw.format+' · '+rawSize+' bytes':'未登録';
+  $('map-info').textContent=activeMap?mapName+' · '+activeMap.format+' · '+activeMap.fields.length+' fields'+(mapError?' · 不一致':''):'未登録';
+  $('raw-title').textContent=raw?'Raw · '+rawName:'Raw';
+  $('map-title').textContent=activeMap?'Map · '+mapName:'Map';
+  $('start').disabled=!raw||!activeMap||!!mapError;
+  renderRaw();
+  renderInspect();
+  renderDiff();
+  mapState();
+}
+/** @brief Install a validated Raw while preserving Map.
+ * @param [in] data Parsed Raw. @param [in] name File name. @param [in] size Byte size.
+ */
+function installRaw(data,name,size) {
+  raw=data;
+  rawName=name;
+  rawSize=size;
+  history=createHistory();
+  comparison=null;
+  compareName='';
+  page=0;
+  diffPage=0;
+  $('format').value=raw.format;
+  if (!draft&&!activeMap) {
+    draft={version:1,format:raw.format,fields:[]};
+    syncDraft();
+    renderMap();
+  }
+  reconcile();
+  status(mapError?'Rawを登録しました。Mapとの適合性を確認してください: '+mapError:'Rawを登録しました。',!!mapError);
+}
+/** @brief Install a structurally valid Map, with or without Raw.
+ * @param [in] definition Map. @param [in] name File name.
+ */
+function installMap(definition,name) {
+  activeMap=structuredClone(definition);
+  draft=structuredClone(definition);
+  mapName=name;
+  dirtyMap=false;
+  history=createHistory();
+  collapsed.clear();
+  if (!raw) {
+    $('format').value=definition.format;
+  }
+  syncDraft();
+  renderMap();
+  reconcile();
+  status(mapError?'Mapを登録しました。Rawとの適合性を確認してください: '+mapError:'Mapを登録しました。',!!mapError);
+}
+/** @brief Convert bytes into an original Raw document.
+ * @param [in] bytes File bytes. @param [in] format Format.
+ * @return Parsed Raw.
+ */
+function decodeRaw(bytes,format) {
+  if (bytes.length>MAX_BYTES) {
+    throw Error('上限は8 MiBです。');
+  }
+  return openRaw(format,format==='json'?new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes):bytes);
+}
+/** @brief Read a bounded file.
+ * @param [in] file Input file. @return Byte array.
  */
 async function readFile(file) {
-  if (file.size>MAX_BYTES) { throw Error('上限は8 MiBです。'); }
+  if (file.size>MAX_BYTES) {
+    throw Error('上限は8 MiBです。');
+  }
   return new Uint8Array(await file.arrayBuffer());
 }
-/** @brief Fetch HTTPS data without credentials.
- * @param [in] address Direct URL. @return Byte array.
+/** @brief Fetch a direct HTTPS resource without credentials.
+ * @param [in] address HTTPS URL. @return Byte array.
  */
 async function readUrl(address) {
   const url=new URL(address);
-  if (url.protocol!=='https:'||url.username||url.password) { throw Error('認証情報なしのHTTPS URLのみ利用できます。'); }
+  if (url.protocol!=='https:'||url.username||url.password) {
+    throw Error('認証情報なしのHTTPS URLのみ利用できます。');
+  }
   const response=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(30000)});
-  if (!response.ok||!response.body) { throw Error('取得失敗: '+response.status); }
-  const reader=response.body.getReader();
-  const chunks=[];
+  if (!response.ok||!response.body) {
+    throw Error('取得失敗: '+response.status);
+  }
+  const reader=response.body.getReader(),chunks=[];
   let size=0;
   try {
     while (true) {
       const {done,value}=await reader.read();
       if (done) break;
       size+=value.length;
-      if (size>MAX_BYTES) { throw Error('上限は8 MiBです。'); }
+      if (size>MAX_BYTES) {
+        throw Error('上限は8 MiBです。');
+      }
       chunks.push(value);
     }
   } finally { await reader.cancel().catch(()=>{}); }
   const bytes=new Uint8Array(size);
   let pos=0;
-  for (const chunk of chunks) { bytes.set(chunk,pos);pos+=chunk.length; }
+  for (const chunk of chunks) {
+    bytes.set(chunk,pos);
+    pos+=chunk.length;
+  }
   return bytes;
 }
-/** @brief Append a text-only cell.
- * @param [in,out] row Table row. @param [in] value Cell content. @return Cell.
+/** @brief Load Raw bytes without losing incompatible Map.
+ * @param [in] bytes File bytes. @param [in] name File name. @param [in] format Format.
+ */
+function loadRaw(bytes,name,format) {
+  const data=decodeRaw(bytes,format);
+  if (!confirmRaw()) return;
+  installRaw(data,name,bytes.length);
+}
+/** @brief Download a separate copy.
+ * @param [in] data Content. @param [in] name File name.
+ */
+function download(data,name) {
+  const url=URL.createObjectURL(new Blob([data],{type:name.endsWith('.json')?'application/json':'application/octet-stream'}));
+  const anchor=document.createElement('a');
+  anchor.href=url;anchor.download=name;document.body.append(anchor);anchor.click();anchor.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+/** @brief Add a plain-text table cell.
+ * @param [in,out] row Table row. @param [in] value Cell value. @return Cell.
  */
 function cell(row,value='') {
   const td=row.insertCell();
   td.textContent=String(value);
   return td;
 }
-/** @brief Append a mapping field to the draft.
- * @param [in] field Field definition.
+/** @brief Create an accessible icon button.
+ * @param [in] source Existing icon button ID. @param [in] label Accessible name. @param [in] action Click action.
+ * @return Button.
  */
-function addField(field) {
-  const draft=JSON.parse($('definition').value);
-  if (!Array.isArray(draft.fields)||draft.format!==raw.format) { throw Error('定義形式が一致しません。'); }
-  if (draft.fields.some(f=>f.name===field.name)) { throw Error('同じ名前の項目が存在します。'); }
-  draft.fields.push(field);
-  $('definition').value=JSON.stringify(draft,null,2);
-  tab('map');
-  status('定義に追加しました。名前などを調整して適用してください。');
+function iconButton(source,label,action) {
+  const button=document.createElement('button');
+  button.type='button';button.className='icon-button';button.title=label;button.setAttribute('aria-label',label);
+  button.append($(source).querySelector('svg').cloneNode(true));
+  button.addEventListener('click',action);
+  return button;
 }
-/** @brief Display original input, using bounded pages. */
+/** @brief Construct an input or select.
+ * @param [in] type Control type. @param [in] value Initial value. @param [in] label Accessible name.
+ * @param [in] choices Select choices. @return Control.
+ */
+function control(type,value,label,choices=[]) {
+  const input=document.createElement(type==='select'?'select':type==='textarea'?'textarea':'input');
+  if (type==='select') {
+    for (const [key,text] of choices) {
+      input.add(new Option(text,key));
+    }
+  } else if (type==='textarea') {
+    input.rows=2;
+  } else {
+    input.type=type;
+  }
+  if (type==='checkbox') {
+    input.checked=Boolean(value);
+  } else {
+    input.value=String(value??'');
+  }
+  input.setAttribute('aria-label',label);
+  return input;
+}
+/** @brief Serialize the table draft into the JSON editor. */
+function syncDraft() {
+  $('definition').value=draft?JSON.stringify(draft,null,2):'';
+}
+/** @brief Obtain the draft without mutating the applied Map.
+ * @return Draft definition.
+ */
+function getDraft() {
+  if (jsonMode) return JSON.parse($('definition').value);
+  if (!draft) {
+    throw Error('Mapを登録または作成してください。');
+  }
+  return structuredClone(draft);
+}
+/** @brief Show draft state and available actions. */
+function mapState() {
+  $('map-state').textContent=(draft?.format||activeMap?.format||'未登録')+(dirtyMap?' · 未適用の変更あり':'')+(mapError?' · '+mapError:'');
+  $('add-field').disabled=!draft||jsonMode;
+  $('apply').disabled=!draft&&!jsonMode;
+  $('save-map').disabled=!draft&&!jsonMode;
+  $('toggle-editor').disabled=!draft&&!jsonMode;
+}
+/** @brief Update a field in the draft and preserve other properties.
+ * @param [in,out] field Draft field. @param [in] key Property. @param [in] value New value.
+ */
+function setField(field,key,value) {
+  if (value===undefined) {
+    delete field[key];
+  } else {
+    field[key]=value;
+  }
+  dirtyMap=true;
+  syncDraft();
+  mapState();
+}
+/** @brief Render the editable Map table.
+ * @note Invalid intermediate values are retained and rejected by apply/save.
+ */
+function renderMap() {
+  $('map-table').hidden=jsonMode;
+  $('definition').hidden=!jsonMode;
+  $('toggle-editor').querySelector('span').textContent=jsonMode?'表':'JSON';
+  $('toggle-editor').title=jsonMode?'表形式編集に切り替える':'JSON直接編集に切り替える';
+  $('toggle-editor').setAttribute('aria-label',$('toggle-editor').title);
+  const body=$('map-fields');
+  body.replaceChildren();
+  if (!draft||jsonMode) { mapState();return; }
+  const binary=draft.format==='binary';
+  for (const [index,field] of draft.fields.entries()) {
+    const row=body.insertRow();
+    const label='項目 '+(index+1)+' ';
+    /** @brief Add a draft property control.
+     * @param [in] key Property. @param [in] type Control type. @param [in] value Initial value.
+     * @param [in] options Select choices. @param [in] parse Value converter. @return Control.
+     */
+    function add(key,type,value,options=[],parse=v=>v) {
+      const input=control(type,value,label+key,options);
+      cell(row).append(input);
+      input.addEventListener(type==='select'||type==='checkbox'?'change':'input',()=>{
+        setField(field,key,parse(type==='checkbox'?input.checked:input.value));
+        if (key==='type') {
+          const numeric=binary?['u8','i8','u16','i16','u32','i32'].includes(field.type):field.type==='number';
+          if (!numeric) {
+            delete field.display;
+            delete field.enum;
+          }
+          if (binary&&TYPES[field.type]?.[1]>1) {
+            field.endian=field.endian||'le';
+          } else {
+            delete field.endian;
+          }
+          syncDraft();
+          renderMap();
+        }
+      });
+      return input;
+    }
+    add('name','text',field.name);
+    if (binary) {
+      add('offset','text',field.offset,[],v=>v.trim()===''?'':Number.isSafeInteger(Number(v))?Number(v):v);
+    } else {
+      add('path','text',Array.isArray(field.path)?JSON.stringify(field.path):field.path,[],v=>{try{return JSON.parse(v);}catch{return v;}});
+    }
+    const types=binary?Object.keys(TYPES):JSON_TYPES;
+    add('type','select',field.type,types.map(t=>[t,t]));
+    if (binary&&TYPES[field.type]?.[1]>1) {
+      add('endian','select',field.endian??'', [['','—'],['le','LE'],['be','BE']],v=>v||undefined);
+    } else {
+      cell(row,'—');
+    }
+    add('group','text',field.group,[],v=>v||undefined);
+    const numeric=binary?['u8','i8','u16','i16','u32','i32'].includes(field.type):field.type==='number';
+    if (numeric) {
+      add('display','select',field.display||'dec',[['dec','DEC'],['hex','HEX'],['bin','BIN']],v=>v==='dec'?undefined:v);
+      add('enum','text',field.enum===undefined?'':typeof field.enum==='string'?field.enum:JSON.stringify(field.enum),[],v=>{if(!v.trim())return undefined;try{return JSON.parse(v);}catch{return v;}});
+    } else {
+      cell(row,'—');cell(row,'—');
+    }
+    add('readOnly','checkbox',field.readOnly,[],v=>v||undefined);
+    const remove=iconButton('reset','項目を削除',()=>{draft.fields.splice(index,1);dirtyMap=true;syncDraft();renderMap();});
+    remove.querySelector('use').setAttribute('href','#icon-trash');
+    cell(row).append(remove);
+  }
+  mapState();
+}
+/** @brief Append a field to the Map draft.
+ * @param [in] field Proposed field.
+ */
+function appendField(field) {
+  if (jsonMode) {
+    const parsed=getDraft();
+    validateDefinition(parsed);
+    draft=parsed;
+    jsonMode=false;
+  }
+  if (!draft) {
+    draft={version:1,format:raw?.format||$('format').value,fields:[]};
+  }
+  if (draft.fields.length>=1000) {
+    throw Error('Mapは最大1000項目です。');
+  }
+  if (raw&&draft.format!==raw.format) {
+    throw Error('RawとMapの形式が異なります。');
+  }
+  const base=field.name;
+  let suffix=2;
+  while (draft.fields.some(f=>f.name===field.name)) {
+    field.name=base+' '+suffix++;
+  }
+  draft.fields.push(field);
+  dirtyMap=true;syncDraft();renderMap();tab('map');
+}
+/** @brief Format a field location.
+ * @param [in] field Resolved field. @return Address or path.
+ */
+function position(field) {
+  return raw.format==='binary'?'0x'+field.offset.toString(16).toUpperCase()+(field.endian?' '+field.endian:''):JSON.stringify(field.path);
+}
+/** @brief Choose the current numeric representation.
+ * @param [in] field Resolved field. @return Display identifier.
+ */
+function representation(field) {
+  const value=$('representation').value;
+  return value==='map'?field.display||'dec':value;
+}
+/** @brief Validate pending Raw changes and update toolbar. */
+function summary() {
+  let invalid=0;
+  for (const [name,value] of history.edits) {
+    try { parseValue(fields.find(f=>f.name===name),value,raw.format); } catch { invalid++; }
+  }
+  const ready=raw&&activeMap&&!mapError;
+  $('summary').textContent=mapError?'RawとMapが適合しません: '+mapError:!ready?'SetupでRawとMapを登録してください。':fields.length+' 項目 / '+history.edits.size+' 変更 / '+invalid+' エラー';
+  $('summary').classList.toggle('error',!!mapError);
+  $('export').disabled=!ready||invalid>0;
+  $('undo').disabled=!history.undo.length;
+  $('redo').disabled=!history.redo.length;
+  $('reset').disabled=!history.edits.size;
+}
+/** @brief Render filtered, sorted and grouped mapped fields. */
+function renderRaw() {
+  const body=$('fields');body.replaceChildren();
+  const query=$('search').value.toLowerCase();
+  const groups=new Map();
+  for (const f of fields) {
+    if (!(f.name+' '+position(f)+' '+(f.group||'')).toLowerCase().includes(query)||$('changed').checked&&!history.edits.has(f.name)) continue;
+    const group=f.group||'';
+    if (!groups.has(group)) {
+      groups.set(group,[]);
+    }
+    groups.get(group).push(f);
+  }
+  for (const [group,items] of groups) {
+    if (sortKey) {
+      items.sort((a,b)=>{
+        const x=sortKey==='position'?(raw.format==='binary'?a.offset:position(a)):a[sortKey];
+        const y=sortKey==='position'?(raw.format==='binary'?b.offset:position(b)):b[sortKey];
+        return (typeof x==='number'&&typeof y==='number'?x-y:String(x).localeCompare(String(y),undefined,{numeric:true}))*(ascending?1:-1);
+      });
+    }
+    if (group||groups.size>1) {
+      const row=body.insertRow();row.className='group-row';
+      const th=document.createElement('th');th.colSpan=6;row.append(th);
+      const button=document.createElement('button');button.type='button';button.textContent=(collapsed.has(group)?'▸ ':'▾ ')+(group||'その他')+' ('+items.length+')';
+      button.setAttribute('aria-expanded',String(!collapsed.has(group)));
+      button.addEventListener('click',()=>{if(collapsed.has(group)){collapsed.delete(group);}else{collapsed.add(group);}renderRaw();});
+      th.append(button);
+      if (collapsed.has(group)) continue;
+    }
+    for (const f of items) {
+      const row=body.insertRow();
+      const rep=representation(f);
+      const original=formatValue(f.value,rep);
+      const originalLabel=f.enum&&Object.hasOwn(f.enum,String(f.value))?f.enum[String(f.value)]+' ('+original+')':original;
+      cell(row,f.name);cell(row,position(f));cell(row,f.type);cell(row,originalLabel);
+      const bool=f.type==='bool'||f.type==='boolean';
+      const saved=history.edits.get(f.name);
+      let input;
+      if (f.enum) {
+        const options=Object.entries(f.enum).map(([key,label])=>[key,label+' ('+formatValue(Number(key),rep)+')']);
+        const current=String(f.value);
+        if (!Object.hasOwn(f.enum,current)) {
+          options.unshift([current,'未定義 ('+original+')']);
+        }
+        input=control('select',saved??current,f.name,options);
+      } else {
+        let value=saved??(bool?f.value:original);
+        if (saved!==undefined&&!bool&&f.type!=='string') {
+          try { value=formatValue(parseValue(f,saved,raw.format),rep); } catch {}
+        }
+        input=control(bool?'checkbox':f.type==='string'?'textarea':'text',value,f.name);
+      }
+      input.disabled=f.readOnly;
+      cell(row).append(input);
+      const state=cell(row);
+      /** @brief Refresh validation and dirty state of this row. */
+      function refresh() {
+        row.dataset.changed=String(history.edits.has(f.name));
+        state.classList.remove('error');
+        state.textContent=f.readOnly?'読取専用':history.edits.has(f.name)?'変更':'';
+        if (history.edits.has(f.name)) {
+          try { parseValue(f,history.edits.get(f.name),raw.format); }
+          catch(error) { state.textContent=error.message;state.classList.add('error'); }
+        }
+      }
+      input.addEventListener('change',()=>{
+        const proposed=bool?input.checked:input.value;
+        let unchanged=proposed===(bool?f.value:f.enum?String(f.value):original);
+        if (!unchanged) {
+          try { unchanged=Object.is(parseValue(f,proposed,raw.format),f.value); } catch {}
+        }
+        recordEdit(history,f.name,unchanged?undefined:proposed);
+        refresh();summary();
+      });
+      refresh();
+    }
+  }
+  for (const th of document.querySelectorAll('[data-sort]')) {
+    const active=th.dataset.sort===sortKey;
+    th.parentElement.setAttribute('aria-sort',active?(ascending?'ascending':'descending'):'none');
+  }
+  summary();
+}
+/** @brief Render original data in bounded pages. */
 function renderInspect() {
-  const target=$('inspection');
-  target.replaceChildren();
-  $('binary-tools').hidden=raw?.format!=='binary';
+  const target=$('inspection');target.replaceChildren();
   const binary=raw?.format==='binary';
+  $('binary-tools').hidden=!binary;
   const size=binary?raw.data.length:raw?.tokens.size||0;
   const step=binary?PAGE_BYTES:PAGE_FIELDS;
   const pages=Math.max(1,Math.ceil(size/step));
   page=Math.max(0,Math.min(page,pages-1));
   $('page').textContent=(page+1)+' / '+pages;
-  $('prev').disabled=page===0;
-  $('next').disabled=page+1>=pages;
-  if (!raw) return;
+  $('prev').disabled=page===0;$('next').disabled=page+1>=pages;
+  if (!raw) {target.textContent='Raw未登録';return;}
   if (binary) {
-    const pre=document.createElement('pre');
-    const lines=['Offset    00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F'];
+    const pre=document.createElement('pre'),lines=['Offset    00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F'];
     for (let start=page*step;start<Math.min(size,(page+1)*step);start+=16) {
-      const bytes=raw.data.slice(start,Math.min(size,start+16));
+      const bytes=raw.data.slice(start,Math.min(start+16,size));
       lines.push(start.toString(16).toUpperCase().padStart(8,'0')+'  '+Array.from(bytes,b=>b.toString(16).toUpperCase().padStart(2,'0')).join(' '));
     }
-    pre.textContent=lines.join('\n');
-    target.append(pre);
+    pre.textContent=lines.join('\n');target.append(pre);
   } else {
-    const table=document.createElement('table');
+    const table=document.createElement('table'),body=table.createTBody();
     const head=table.createTHead().insertRow();
     for (const label of ['Path','Type','Value','']) {
       const th=document.createElement('th');th.textContent=label;head.append(th);
     }
-    const body=table.createTBody();
     for (const token of Array.from(raw.tokens.values()).slice(page*step,(page+1)*step)) {
       const row=body.insertRow();
       cell(row,JSON.stringify(token.path));cell(row,token.type);cell(row,token.raw);
-      const button=document.createElement('button');
-      button.type='button';
-      button.className='icon-button';
-      button.title='MappingDataに項目を追加';
-      button.setAttribute('aria-label','MappingDataに項目を追加: '+JSON.stringify(token.path));
-      button.append($('add-binary').querySelector('svg').cloneNode(true));
-      button.addEventListener('click',()=>run(()=>addField({name:JSON.stringify(token.path),path:token.path,type:token.type})));
-      cell(row).append(button);
+      cell(row).append(iconButton('add-field','Mapへ追加: '+JSON.stringify(token.path),()=>run(()=>appendField({name:JSON.stringify(token.path),path:token.path,type:token.type}))));
     }
     target.append(table);
   }
 }
-/** @brief Apply the mapping draft transactionally. */
-function apply() {
-  if (!raw) { throw Error('RawDataを読み込んでください。'); }
-  const draft=JSON.parse($('definition').value);
-  const result=resolve(raw,draft);
-  if (!canReplace()) return;
-  mapping=draft;
-  fields=result;
-  edits.clear();
-  $('map-info').textContent=fields.length+' fields · v'+mapping.version;
-  renderModify();
-  tab('modify');
-  status('MappingDataを適用しました。');
-}
-/** @brief Summarize changes and disable invalid export. */
-function summary() {
-  let invalid=0;
-  for (const [name,value] of edits) {
-    try { parseValue(fields.find(f=>f.name===name),value,raw.format); } catch { invalid++; }
+/** @brief Render the current page of Raw differences. */
+function renderDiff() {
+  const body=$('differences');body.replaceChildren();
+  $('open-compare').disabled=!raw;
+  $('clear-compare').disabled=!comparison;
+  $('diff-prev').disabled=true;$('diff-next').disabled=true;
+  $('diff-page').textContent='—';
+  $('compare-info').textContent=comparison?compareName:'比較ファイル未登録';
+  if (!raw||!comparison) return;
+  let result=compareRaw(raw,comparison,diffPage,PAGE_FIELDS);
+  const pages=Math.max(1,Math.ceil(result.count/PAGE_FIELDS));
+  if (diffPage>=pages) {
+    diffPage=pages-1;result=compareRaw(raw,comparison,diffPage,PAGE_FIELDS);
   }
-  $('summary').textContent=fields.length+' 項目 / '+edits.size+' 変更 / '+invalid+' エラー';
-  $('export').disabled=!mapping||invalid>0;
-  $('reset').disabled=edits.size===0;
-}
-/** @brief Render the mapped value table. */
-function renderModify() {
-  const body=$('fields');
-  body.replaceChildren();
-  const query=$('search').value.toLowerCase();
-  for (const f of fields) {
-    const position=raw.format==='binary'?'0x'+f.offset.toString(16).toUpperCase()+(f.endian?' '+f.endian:''):JSON.stringify(f.path);
-    if (!(f.name+' '+position).toLowerCase().includes(query)||$('changed').checked&&!edits.has(f.name)) continue;
+  $('diff-page').textContent=(diffPage+1)+' / '+pages+' · '+result.count+' differences';
+  $('diff-prev').disabled=diffPage===0;$('diff-next').disabled=diffPage+1>=pages;
+  const binary=raw.format==='binary';
+  for (const entry of result.rows) {
     const row=body.insertRow();
-    cell(row,f.name);cell(row,position);cell(row,f.type);cell(row,f.value);
-    const input=document.createElement('input');
-    const bool=f.type==='bool'||f.type==='boolean';
-    input.type=bool?'checkbox':'text';
-    input.disabled=f.readOnly;
-    input.setAttribute('aria-label',f.name);
-    const value=edits.has(f.name)?edits.get(f.name):f.value;
-    if (bool) { input.checked=Boolean(value); } else { input.value=String(value); }
-    cell(row).append(input);
-    const state=cell(row);
-    /** @brief Update this row's validation. */
-    function refresh() {
-      row.dataset.changed=String(edits.has(f.name));
-      state.classList.remove('error');
-      state.textContent=f.readOnly?'読取専用':edits.has(f.name)?'変更':'';
-      if (edits.has(f.name)) {
-        try { parseValue(f,edits.get(f.name),raw.format); } catch(error) { state.textContent=error.message;state.classList.add('error'); }
-      }
+    cell(row,binary?'0x'+entry.location.toString(16).toUpperCase():entry.location);
+    cell(row,entry.before===undefined?'—':binary?formatValue(entry.before,'hex'):entry.before);
+    cell(row,entry.after===undefined?'—':binary?formatValue(entry.after,'hex'):entry.after);
+    const action=cell(row);
+    if (entry.before!==undefined) {
+      action.append(iconButton('add-field','差分位置をMapに追加',()=>run(()=>appendField(binary?{name:'field_'+entry.location,offset:entry.location,type:'u8'}:{name:entry.location,path:entry.token.path,type:entry.token.type}))));
     }
-    input.addEventListener('input',()=>{
-      const proposed=bool?input.checked:input.value;
-      if (proposed===(bool?f.value:String(f.value))) { edits.delete(f.name); } else { edits.set(f.name,proposed); }
-      refresh();
-      summary();
-    });
-    refresh();
   }
-  summary();
 }
-/** @brief Download an independent copy of data.
- * @param [in] data Bytes or text. @param [in] name File name.
- */
-function download(data,name) {
-  const url=URL.createObjectURL(new Blob([data],{type:'application/octet-stream'}));
-  const anchor=document.createElement('a');
-  anchor.href=url;anchor.download=name;document.body.append(anchor);anchor.click();anchor.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),1000);
-}
+
 for (const type of Object.keys(TYPES)) { $('type').add(new Option(type,type)); }
-for (const button of document.querySelectorAll('[data-tab]')) { button.addEventListener('click',()=>tab(button.dataset.tab)); }
-$('open-raw').addEventListener('click',()=>{if (!busy) { $('raw-file').click(); }});
-$('open-map').addEventListener('click',()=>{if (!busy) { $('map-file').click(); }});
+for (const button of document.querySelectorAll('[data-tab]')) {
+  button.addEventListener('click',()=>tab(button.dataset.tab));
+}
+for (const [button,file] of [['open-raw','raw-file'],['open-map','map-file'],['open-compare','compare-file']]) {
+  $(button).addEventListener('click',()=>{if(!busy){$(file).click();}});
+}
 $('raw-file').addEventListener('change',event=>{
-  const file=event.target.files[0];const format=$('format').value;event.target.value='';
-  if (file) { run(async()=>load(await readFile(file),file.name,format)); }
+  const file=event.target.files[0],format=$('format').value;event.target.value='';
+  if (file) {run(async()=>loadRaw(await readFile(file),file.name,format));}
 });
 $('drop').addEventListener('dragover',event=>event.preventDefault());
 $('drop').addEventListener('drop',event=>{
-  event.preventDefault();const file=event.dataTransfer.files[0];const format=$('format').value;
-  if (file) { run(async()=>load(await readFile(file),file.name,format)); }
+  event.preventDefault();const file=event.dataTransfer.files[0],format=$('format').value;
+  if (file) {run(async()=>loadRaw(await readFile(file),file.name,format));}
 });
 $('fetch').addEventListener('click',()=>run(async()=>{
   const format=$('format').value;
-  load(await readUrl($('url').value),'remote.'+(format==='json'?'json':'dat'),format);
+  loadRaw(await readUrl($('url').value),'remote.'+(format==='json'?'json':'dat'),format);
 }));
 $('paste-load').addEventListener('click',()=>run(()=>{
-  const format=$('format').value;
-  const text=$('paste').value;
+  const format=$('format').value,text=$('paste').value;
   if (format==='json') {
-    load(new TextEncoder().encode(text),'pasted.json',format);
+    loadRaw(new TextEncoder().encode(text),'pasted.json',format);
   } else {
     const hex=text.replace(/\s/g,'');
-    if (!/^(?:[0-9a-fA-F]{2})+$/.test(hex)||hex.length/2>MAX_BYTES) { throw Error('有効なHEXバイト列を入力してください。'); }
-    load(Uint8Array.from(hex.match(/../g),part=>parseInt(part,16)),'pasted.dat',format);
+    if (!/^(?:[0-9a-fA-F]{2})+$/.test(hex)||hex.length/2>MAX_BYTES) {
+      throw Error('有効なHEXバイト列を入力してください。');
+    }
+    loadRaw(Uint8Array.from(hex.match(/../g),part=>parseInt(part,16)),'pasted.dat',format);
   }
 }));
 $('map-file').addEventListener('change',event=>{
   const file=event.target.files[0];event.target.value='';
   if (file) {
-    run(async()=>{const text=new TextDecoder('utf-8',{fatal:true}).decode(await readFile(file));JSON.parse(text);$('definition').value=text;tab('map');status('定義を読み込みました。適用してください。');});
+    run(async()=>{
+      const parsed=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await readFile(file)));
+      validateDefinition(parsed);
+      if (!confirmMap()||!confirmRaw()) return;
+      jsonMode=false;installMap(parsed,file.name);
+    });
   }
 });
+$('new-map').addEventListener('click',()=>run(()=>{
+  if (!confirmMap()) return;
+  draft={version:1,format:raw?.format||$('format').value,fields:[]};
+  dirtyMap=true;jsonMode=false;syncDraft();renderMap();tab('map');
+}));
 $('download-map-sample').addEventListener('click',()=>run(()=>{
   const format=$('format').value;
-  const sample=createSample(format);
-  download(JSON.stringify(sample.mapping,null,2)+'\n','mapping-sample-'+format+'.json');
-  status('MappingDataサンプル（'+format+'）を出力しました。');
+  download(JSON.stringify(createSample(format).mapping,null,2)+'\n','mapping-sample-'+format+'.json');
+  status('Mapサンプルを出力しました。');
 }));
+$('sample').addEventListener('click',()=>run(()=>{
+  const format=$('format').value,sample=createSample(format);
+  const data=openRaw(format,sample.data);
+  validateDefinition(sample.mapping);resolve(data,sample.mapping);
+  if (!confirmMap()||!confirmRaw()) return;
+  jsonMode=false;history=createHistory();
+  installRaw(data,sample.fileName,format==='json'?new TextEncoder().encode(sample.data).length:sample.data.length);
+  installMap(sample.mapping,'sample-map.json');tab('raw');
+}));
+$('start').addEventListener('click',()=>tab('raw'));
+$('add-field').addEventListener('click',()=>run(()=>{
+  const binary=draft.format==='binary';
+  appendField(binary?{name:'Field',offset:0,type:'u8'}:{name:'Field',path:[],type:'string'});
+}));
+$('toggle-editor').addEventListener('click',()=>run(()=>{
+  if (jsonMode) {
+    const parsed=getDraft();validateDefinition(parsed);draft=parsed;jsonMode=false;
+  } else {
+    syncDraft();jsonMode=true;
+  }
+  renderMap();
+}));
+$('definition').addEventListener('input',()=>{dirtyMap=true;mapState();});
 $('save-map').addEventListener('click',()=>run(()=>{
-  if (!raw) { throw Error('RawDataが必要です。'); }
-  const draft=JSON.parse($('definition').value);resolve(raw,draft);download(JSON.stringify(draft,null,2)+'\n','mapping.json');status('MappingDataを出力しました。');
+  const parsed=getDraft();validateDefinition(parsed);
+  download(JSON.stringify(parsed,null,2)+'\n',mapName||'map.json');status('Mapを出力しました。');
 }));
-$('apply').addEventListener('click',()=>run(apply));
+$('apply').addEventListener('click',()=>run(()=>{
+  const parsed=getDraft();validateDefinition(parsed);
+  if (raw) {resolve(raw,parsed);}
+  if (!confirmRaw()) return;
+  jsonMode=false;installMap(parsed,mapName||'map.json');tab('map');
+}));
 $('add-binary').addEventListener('click',()=>run(()=>{
-  const offset=Number($('offset').value);
-  if ($('offset').value==='') { throw Error('Offsetを入力してください。'); }
-  const field={name:'field_'+offset,offset,type:$('type').value,endian:$('endian').value};
-  resolve(raw,{version:1,format:'binary',fields:[field]});addField(field);
+  const offset=Number($('offset').value),type=$('type').value;
+  if ($('offset').value==='') {throw Error('Offsetを入力してください。');}
+  const field={name:'field_'+offset,offset,type,endian:$('endian').value};
+  resolve(raw,{version:1,format:'binary',fields:[field]});appendField(field);
 }));
 $('prev').addEventListener('click',()=>{page--;renderInspect();});
 $('next').addEventListener('click',()=>{page++;renderInspect();});
-$('search').addEventListener('input',renderModify);
-$('changed').addEventListener('change',renderModify);
-$('reset').addEventListener('click',()=>{if (canReplace()) { edits.clear();renderModify(); }});
-$('export').addEventListener('click',()=>run(()=>{download(modify(raw,mapping,edits),'modified-'+fileName);status('編集済みコピーを出力しました。元ファイルは変更していません。');}));
-$('sample').addEventListener('click',()=>run(()=>{
-  if (!canReplace()) return;
-  edits.clear();
-  const format=$('format').value;
-  const sample=createSample(format);
-  const bytes=format==='json'?new TextEncoder().encode(sample.data):sample.data;
-  load(bytes,sample.fileName,format);
-  $('definition').value=JSON.stringify(sample.mapping,null,2);
-  apply();
+$('compare-file').addEventListener('change',event=>{
+  const file=event.target.files[0];event.target.value='';
+  if (file&&raw) {
+    run(async()=>{comparison=decodeRaw(await readFile(file),raw.format);compareName=file.name;diffPage=0;renderDiff();});
+  }
+});
+$('clear-compare').addEventListener('click',()=>{comparison=null;renderDiff();});
+$('diff-prev').addEventListener('click',()=>{diffPage--;renderDiff();});
+$('diff-next').addEventListener('click',()=>{diffPage++;renderDiff();});
+$('search').addEventListener('input',renderRaw);
+$('changed').addEventListener('change',renderRaw);
+$('representation').addEventListener('change',renderRaw);
+for (const button of document.querySelectorAll('[data-sort]')) {
+  button.addEventListener('click',()=>{ascending=sortKey===button.dataset.sort?!ascending:true;sortKey=button.dataset.sort;renderRaw();});
+}
+$('undo').addEventListener('click',()=>{stepHistory(history,'undo');renderRaw();});
+$('redo').addEventListener('click',()=>{stepHistory(history,'redo');renderRaw();});
+$('reset').addEventListener('click',()=>{if(confirmRaw()){history=createHistory();renderRaw();}});
+$('export').addEventListener('click',()=>run(()=>{
+  download(modify(raw,activeMap,history.edits),'modified-'+rawName);
+  status('編集済みコピーを出力しました。元ファイルは変更していません。');
 }));
-window.addEventListener('beforeunload',event=>{if(edits.size){event.preventDefault();event.returnValue='';}});
-$('definition').value=JSON.stringify({version:1,format:'binary',fields:[]},null,2);
-tab('inspect');renderInspect();renderModify();
+window.addEventListener('beforeunload',event=>{
+  if (history.edits.size||dirtyMap) {event.preventDefault();event.returnValue='';}
+});
+tab('setup');renderMap();reconcile();

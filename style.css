@@ -24,3 +24,25 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .status-icon .icon{width:17px;height:17px}
 tr[data-changed=true] .status-icon{color:var(--ink)}
 @media(max-width:720px){nav .icon-label{flex:1;padding:8px 6px}.search-field{flex-basis:100%}}
+
+header small{margin-left:auto;color:var(--muted)}
+nav{position:sticky;top:0;background:var(--bg);z-index:2;padding:6px 0}
+nav button{flex:1}
+.panel>.bar h2{margin:0}
+.push{flex:1}
+#setup>.sources article{background:var(--bg)}
+#setup>.bar{justify-content:flex-end;margin-top:16px}
+#map-fields input,#map-fields select{min-width:90px;width:100%}
+#map-fields input[type=checkbox]{min-width:0;width:auto}
+#map-fields td:nth-child(1),#map-fields td:nth-child(2),#map-fields td:nth-child(7){min-width:160px}
+#map-fields td:last-child{min-width:52px}
+#fields textarea{min-width:120px;margin:0;font-family:inherit;resize:vertical}
+#fields select{min-width:120px}
+.sort-button{border:0;background:transparent;padding:4px;display:inline-flex;align-items:center;gap:4px;font-weight:650}
+.sort-button .icon{width:14px;height:14px;color:var(--muted)}
+.group-row th{background:var(--bg);padding:5px 8px}
+.group-row button{border:0;background:transparent;font-weight:650;text-align:left;width:100%}
+details{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
+summary{cursor:pointer;font-weight:650}
+#map-state{overflow-wrap:anywhere}
+@media(max-width:720px){nav{gap:4px}#map .bar,#raw .bar{gap:5px}.icon-button{width:44px;min-width:44px}}

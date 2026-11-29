@@ -144,33 +144,74 @@ export function openRaw(format,data) {
  * @return Resolved fields.
  */
 export function resolve(raw,map) {
-  check(map&&map.version===1&&map.format===raw.format&&Array.isArray(map.fields)&&map.fields.length<=MAX_FIELDS,'Invalid mapping version, format or fields.');
-  const names=new Set();
-  const locations=new Set();
-  const ranges=[];
+  validateDefinition(map);
+  check(raw.format===map.format,'Raw and Map formats differ.');
   return map.fields.map(field=>{
-    check(field&&typeof field.name==='string'&&field.name.trim()&&!names.has(field.name),'Missing or duplicate name.');
-    names.add(field.name);
-    check(field.readOnly===undefined||typeof field.readOnly==='boolean','Invalid readOnly.');
     if (raw.format==='binary') {
-      check(Object.hasOwn(TYPES,field.type),'Unsupported type: '+field.type);
       const [method,size]=TYPES[field.type];
-      check(Number.isSafeInteger(field.offset)&&field.offset>=0&&field.offset+size<=raw.data.length,'Invalid offset: '+field.name);
-      check(size===1||['le','be'].includes(field.endian),'Endian must be le or be: '+field.name);
-      check(!ranges.some(([start,end])=>field.offset<end&&field.offset+size>start),'Overlapping fields: '+field.name);
-      ranges.push([field.offset,field.offset+size]);
+      check(field.offset+size<=raw.data.length,'Invalid offset: '+field.name);
       const value=new DataView(raw.data.buffer,raw.data.byteOffset,raw.data.byteLength)['get'+method](field.offset,field.endian==='le');
       check(field.type!=='bool'||value===0||value===1,'Invalid boolean byte: '+field.name);
       return {...field,value:field.type==='bool'?Boolean(value):value,readOnly:field.readOnly===true||!Number.isFinite(value)};
     }
-    check(Array.isArray(field.path)&&field.path.every(p=>typeof p==='string'||Number.isSafeInteger(p)&&p>=0),'Invalid JSON path.');
-    const key=JSON.stringify(field.path);
-    const token=raw.tokens.get(key);
-    check(token&&!locations.has(key)&&token.type===field.type,'Missing, duplicate or mismatched path: '+field.name);
-    locations.add(key);
+    const token=raw.tokens.get(JSON.stringify(field.path));
+    check(token&&token.type===field.type,'Missing or mismatched path: '+field.name);
     const unsafe=token.type==='number'&&(!Number.isFinite(token.value)||Number.isInteger(token.value)&&!Number.isSafeInteger(token.value));
     return {...field,value:token.value,readOnly:field.readOnly===true||unsafe||token.type==='null'};
   });
+}
+
+/** @brief Validate Map independently of any Raw.
+ * @param [in] map Mapping definition.
+ */
+export function validateDefinition(map) {
+  check(map&&map.version===1&&['binary','json'].includes(map.format)&&Array.isArray(map.fields)&&map.fields.length<=MAX_FIELDS,'Invalid Map version, format or fields.');
+  const names=new Set();
+  const paths=new Set();
+  const ranges=[];
+  for (const field of map.fields) {
+    check(field&&typeof field.name==='string'&&field.name.trim()&&!names.has(field.name),'Missing or duplicate name.');
+    names.add(field.name);
+    check(field.readOnly===undefined||typeof field.readOnly==='boolean','Invalid readOnly.');
+    check(field.group===undefined||typeof field.group==='string','Invalid group: '+field.name);
+    const integer=map.format==='binary'?['u8','i8','u16','i16','u32','i32'].includes(field.type):field.type==='number';
+    check(field.display===undefined||['dec','hex','bin'].includes(field.display)&&(field.display==='dec'||integer),'Invalid display: '+field.name);
+    if (map.format==='binary') {
+      check(Object.hasOwn(TYPES,field.type),'Unsupported type: '+field.type);
+      const [,size]=TYPES[field.type];
+      check(Number.isSafeInteger(field.offset)&&field.offset>=0&&Number.isSafeInteger(field.offset+size),'Invalid offset: '+field.name);
+      check(size===1||['le','be'].includes(field.endian),'Endian must be le or be: '+field.name);
+      check(!ranges.some(([start,end])=>field.offset<end&&field.offset+size>start),'Overlapping fields: '+field.name);
+      ranges.push([field.offset,field.offset+size]);
+    } else {
+      check(['string','number','boolean','null'].includes(field.type),'Unsupported JSON type.');
+      check(Array.isArray(field.path)&&field.path.every(p=>typeof p==='string'||Number.isSafeInteger(p)&&p>=0),'Invalid JSON path.');
+      const key=JSON.stringify(field.path);
+      check(!paths.has(key),'Duplicate JSON path: '+field.name);
+      paths.add(key);
+    }
+    if (field.enum!==undefined) {
+      check(integer&&field.enum&&typeof field.enum==='object'&&!Array.isArray(field.enum),'Enum requires an integer field.');
+      const entries=Object.entries(field.enum);
+      check(entries.length>0&&entries.length<=1000,'Invalid enum size.');
+      for (const [key,label] of entries) {
+        const value=Number(key);
+        check(Number.isSafeInteger(value)&&String(value)===key&&typeof label==='string'&&label.trim(),'Invalid enum entry: '+field.name);
+        parseValue({...field,enum:undefined,readOnly:false},key,map.format);
+      }
+    }
+  }
+}
+
+/** @brief Format a value without changing its numeric meaning.
+ * @param [in] value Original value.
+ * @param [in] display Numeric representation.
+ * @return Display text.
+ */
+export function formatValue(value,display='dec') {
+  if (!Number.isSafeInteger(value)||display==='dec') return String(value);
+  const prefix=display==='hex'?'0x':'0b';
+  return (value<0?'-':'')+prefix+Math.abs(value).toString(display==='hex'?16:2).toUpperCase();
 }
 
 /**
@@ -187,8 +228,13 @@ export function parseValue(field,input,format) {
     return input;
   }
   if (field.type==='string') return String(input);
-  check(typeof input==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(input.trim()),'Enter a decimal number.');
-  const value=Number(input);
+  check(typeof input==='string','Enter a number.');
+  const text=input.trim();
+  const based=/^(-?)(0x[0-9a-f]+|0b[01]+)$/i.exec(text);
+  check(based||/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text),'Enter DEC, HEX or BIN.');
+  const value=based?(based[1]? -1:1)*Number(based[2]):Number(text);
+  check(!based||Number.isSafeInteger(value),'Unsafe integer.');
+  check(!field.enum||Object.hasOwn(field.enum,String(value)),'Select a defined enum value.');
   check(Number.isFinite(value),'Expected finite number.');
   if (format==='binary') {
     const [,,min,max]=TYPES[field.type];

@@ -1,6 +1,6 @@
 # modit.
 
-**Version 1.0.0**
+**Version 1.1.0**
 
 Inspect. Map. Modify. — データを読み解き、自在に編集する。
 
@@ -8,40 +8,38 @@ Inspect. Map. Modify. — データを読み解き、自在に編集する。
 
 ## 開発コンセプト
 
-対応する形式のデータについて、構造の把握・マッピング定義・閲覧・編集を容易にすることを目的とする。特定の製品や用途に依存しない汎用データ編集ツールとして設計する。
+データ構造の把握・マッピング定義・閲覧・編集を容易にする、特定の製品や用途に依存しない汎用データ編集ツール。
 
-- **RawData**: 編集対象の実データ。**MappingData**: データ位置・型・意味・編集可否を定義する再利用可能な設定。
-- **Inspect**: 元データの構造を把握する。**Map**: マッピングを定義する。**Modify**: 表形式で値を編集し、元の形式で出力する。
-- グラフィカルなノードやキャンバスではなく、データの理解と編集のしやすさを優先する。
-- GitHub Pages上の静的Webアプリとして、処理をブラウザ内で完結させる。バックエンド・認証・DB・外部ライブラリは必要性が明確になるまで追加しない。
-- 元ファイルを上書きせず、マッピング対象外のデータを保持する。無効な入力や定義は拒否し、任意コード実行は認めない。
-- UIはモノクロ＋オレンジを基調とし、意味が明確な操作は内蔵SVGアイコンに集約する。必要な文字ラベル、ツールチップ、アクセシブルな名前を残す。
-- RawData形式と取得元は必要に応じて拡張する。MappingDataの形式は現時点でJSON v1とし、アプリのバージョンとは独立して管理する。
+- **Raw**: 編集対象の実データ。**Map**: データ位置・型・意味・編集可否を定義する再利用可能な設定。
+- Setupで登録、Rawで値を編集、Mapで構造を把握・定義する。表形式を優先する。
+- ブラウザ内完結。元ファイルを上書きせず、マッピング対象外を保持する。
+- モノクロ＋オレンジ、意味が明確な操作はアイコン化。必要なラベル・アクセシブルな名前を維持する。
+- Mapの仕様はアプリのバージョンとは独立して管理する。
 
 ## 利用方法
 
-1. RawDataの形式（Binary / JSON）を選択し、ファイル選択・ドロップ・貼り付け・HTTPS URLで読み込む。サンプルも利用可能。
-2. Inspectで元データを確認し、項目をMapに追加。
-3. MapでMappingData（JSON v1）を作成または読み込み、「適用」。
-4. Modifyで項目を検索・編集し、ダウンロードアイコンから編集済みコピーを出力。元ファイルは上書きしない。
+1. SetupでRawとMapを任意の順に登録する。Rawの形式はBinaryまたはJSON。サンプルを開くか、Mapサンプルをダウンロードできる。
+2. Rawで項目を検索・ソート・グループ別に閲覧し、値を編集する。取り消し・やり直し、変更のみの表示、DEC/HEX/BINの切替が可能。ダウンロードは編集済みコピーを出力する。
+3. Mapで表形式またはJSON直接編集を使用する。Raw PreviewやRaw比較の差分から項目を追加できる。適用でRawとの整合性を検証し、保存でMapを出力する。Raw未登録でもMapを作成・保存できる。
+4. Raw再登録時はMapを保持し、再検証する。不一致の場合はRawの編集・出力を無効化する。Mapの未適用編集はタブ切替で保持する。
 
-操作ボタンはアイコン中心。フォルダーはファイルを開く、フラスコはサンプル、クリップボードは貼り付け入力の読み込み、リンクはURL取得、フロッピーは定義保存、下向き矢印は編集済みRawDataの出力、回転矢印は全編集値の破棄。各アイコンにはツールチップとアクセシブルな名前を設定。
-
-## MappingData v1
-
-RawDataの形式をBinaryまたはJSONに選択し、MappingData欄の「サンプル」（ダウンロードアイコン）から、対応する定義のJSONファイルを取得できます。RawDataの読み込みは不要です。ダウンロードは現在の作業内容を変更しません。ヘッダーのフラスコアイコンで開く動作確認用サンプルと同じ定義です。実データに合わせて項目名・offset/path・typeなどを編集して利用してください。
+## Map v1
 
 ```json
-{"version":1,"format":"binary","fields":[{"name":"HP","offset":0,"type":"u16","endian":"le"},{"name":"Unlocked","offset":2,"type":"bool"}]}
+{"version":1,"format":"binary","fields":[{"name":"Device ID","offset":0,"type":"u16","endian":"le","readOnly":true,"group":"Device"},{"name":"Mode","offset":2,"type":"u8","group":"Settings","enum":{"0":"Standby","1":"Normal"},"display":"hex"}]}
 ```
 
-Binaryは固定バイト位置（0始まり）、u8/i8/u16/i16/u32/i32/f32/f64/bool。複数バイト型はendian leまたはbe。boolは0/1。重複・重なり・範囲外は拒否。
+Binaryは固定バイト位置（0始まり）、u8/i8/u16/i16/u32/i32/f32/f64/bool。複数バイト型はendian le/be。boolは0/1。
 
 ```json
-{"version":1,"format":"json","fields":[{"name":"HP","path":["player","hp"],"type":"number"},{"name":"Enabled","path":["player","enabled"],"type":"boolean"}]}
+{"version":1,"format":"json","fields":[{"name":"Device ID","path":["device","id"],"type":"number"},{"name":"Enabled","path":["device","enabled"],"type":"boolean"}]}
 ```
 
-JSONはUTF-8（BOMなし）、pathはキー文字列と配列インデックスの配列。型はstring/number/boolean/null。null、非有限数、安全整数範囲外の整数は読取専用。重複キーは拒否。変更した値のトークンのみ差し替えるため他の値、空白、改行は維持。数値編集はJavaScriptの数値精度の範囲内。両形式とも名前は一意、任意でreadOnly:true。
+JSONはUTF-8（BOMなし）、pathはキー文字列と配列インデックスの配列。型はstring/number/boolean/null。null、非有限数、安全整数範囲外の整数は読取専用。
+
+共通の任意属性: readOnly (boolean)、group (文字列)、display (dec/hex/bin)、enum (整数値を文字列キーとするラベルのオブジェクト)。HEX/BINは安全な整数を対象とし、符号付き値は負号付きの絶対値表現。enumは整数値を選択肢として表示し、定義外の元値は変更しなければ保持する。従来のMap v1も利用できる。
+
+Raw比較はBinaryの同一オフセット、JSONのプリミティブ値のパスを比較する。Binaryの挿入・削除による位置ずれは補正しない。
 
 ## 検証
 
@@ -50,6 +48,10 @@ node --test test/core.test.mjs
 ```
 
 ## バージョン履歴
+
+### 1.1.0
+
+- Setup / Raw / Mapの3タブ化、呼称の統一、表形式Map編集、任意順の登録、グループ化・ソート・Undo/Redo、Enum・数値表示切替、Raw比較を追加。
 
 ### 1.0.0
 
