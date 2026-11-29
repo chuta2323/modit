@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>modit. — Inspect. Map. Modify.</title>
+<link rel="stylesheet" href="./style.css">
+<script type="module" src="./app.mjs"></script>
+</head>
+<body>
+<header><h1>modit<span>.</span></h1><p>Inspect. Map. Modify.</p><button id="sample">サンプル</button></header>
+<main>
+<section class="sources">
+<article id="drop"><h2>RawData</h2><p id="raw-info">未読み込み · ファイルをドロップできます</p>
+<div class="bar"><label>形式 <select id="format"><option value="binary">Binary</option><option value="json">JSON</option></select></label><label>ファイル <input id="raw-file" type="file"></label></div>
+<div class="bar"><input id="url" type="url" placeholder="https://… (CORS対応)" aria-label="RawData URL"><button id="fetch">取得</button></div>
+<textarea id="paste" rows="2" placeholder="JSON / HEX（例: 64 00）" aria-label="貼り付け"></textarea><button id="paste-load">貼り付けを読み込む</button></article>
+<article><h2>MappingData</h2><p id="map-info">未適用</p><div class="bar"><label>JSON <input id="map-file" type="file" accept=".json,application/json"></label><button id="save-map">定義を保存</button></div><p class="muted">Mapタブで定義を作成・編集できます。</p></article>
+</section>
+<div id="status" role="status" aria-live="polite">RawDataを読み込むか、サンプルを開いてください。</div>
+<nav aria-label="作業モード"><button data-tab="inspect">Inspect</button><button data-tab="map">Map</button><button data-tab="modify">Modify</button></nav>
+<section id="inspect" class="panel"><h2>Inspect</h2><p class="muted">元データの構造を表示します。</p>
+<div id="binary-tools" class="bar" hidden><label>Offset (10進) <input id="offset" type="number" min="0" value="0"></label><label>型 <select id="type"></select></label><label>Endian <select id="endian"><option value="le">Little</option><option value="be">Big</option></select></label><button id="add-binary">定義に追加</button></div>
+<div class="bar"><button id="prev">前へ</button><span id="page"></span><button id="next">次へ</button></div><div id="inspection"></div></section>
+<section id="map" class="panel" hidden><h2>Map</h2><p class="muted">JSON定義を編集して適用します。</p><textarea id="definition" rows="18" spellcheck="false" aria-label="MappingData JSON"></textarea><div class="bar"><button id="apply" class="primary">適用</button></div></section>
+<section id="modify" class="panel" hidden><h2>Modify</h2><div class="bar"><input id="search" type="search" placeholder="名前・位置を検索" aria-label="検索"><label><input id="changed" type="checkbox">変更のみ</label><button id="reset">全変更を破棄</button><button id="export" class="primary">RawDataを出力</button></div><p id="summary" class="muted"></p><div class="table-wrap"><table><thead><tr><th>項目</th><th>位置</th><th>型</th><th>元の値</th><th>編集値</th><th>状態</th></tr></thead><tbody id="fields"></tbody></table></div></section>
+</main>
+<footer>ブラウザ内処理 · データのアップロードなし · URL取得先には取得リクエストが送信されます</footer>
+</body></html>

@@ -1,0 +1,236 @@
+/** @file core.mjs @brief Mapping and safe write-back. */
+export const TYPES = {
+  "u8": [
+    "Uint8",
+    1,
+    0,
+    255
+  ],
+  "i8": [
+    "Int8",
+    1,
+    -128,
+    127
+  ],
+  "u16": [
+    "Uint16",
+    2,
+    0,
+    65535
+  ],
+  "i16": [
+    "Int16",
+    2,
+    -32768,
+    32767
+  ],
+  "u32": [
+    "Uint32",
+    4,
+    0,
+    4294967295
+  ],
+  "i32": [
+    "Int32",
+    4,
+    -2147483648,
+    2147483647
+  ],
+  "f32": [
+    "Float32",
+    4
+  ],
+  "f64": [
+    "Float64",
+    8
+  ],
+  "bool": [
+    "Uint8",
+    1,
+    0,
+    1
+  ]
+};
+const MAX_FIELDS = 1000;
+const MAX_DEPTH = 128;
+const MAX_TOKENS = 100000;
+/**
+ * @brief Reject invalid input.
+ * @param [in] condition Required condition.
+ * @param [in] message Failure message.
+ */
+function check(condition,message) {
+  if (!condition) {
+    throw new Error(message);
+  }
+}
+
+/**
+ * @brief Index JSON primitives without reserializing source.
+ * @param [in] source JSON text.
+ * @return Indexed source tokens.
+ */
+function scan(source) {
+  JSON.parse(source);
+  const tokens=new Map();
+  const lex=/"(?:\\.|[^"\\])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}\[\],:]/y;
+  let pos=0;
+  let count=0;
+  /** @brief Read the next validated JSON token. @return Source span. */
+  function next() {
+    while (pos<source.length&&/\s/.test(source[pos])) { pos++; }
+    lex.lastIndex=pos;
+    const match=lex.exec(source);
+    check(match,'Invalid JSON token.');
+    const token={raw:match[0],start:pos,end:lex.lastIndex};
+    pos=lex.lastIndex;
+    return token;
+  }
+  /** @brief Index primitive values.
+   * @param [in] path Current path. @param [in] token Current token. @param [in] depth Nesting depth.
+   */
+  function visit(path,token,depth) {
+    check(depth<=MAX_DEPTH&&++count<=MAX_TOKENS,'JSON inspection limit exceeded.');
+    if (token.raw==='{') {
+      const keys=new Set();
+      let key=next();
+      if (key.raw==='}') return;
+      while (true) {
+        const name=JSON.parse(key.raw);
+        check(!keys.has(name),'Duplicate JSON key: '+name);
+        keys.add(name);
+        next();
+        visit([...path,name],next(),depth+1);
+        if (next().raw==='}') break;
+        key=next();
+      }
+    } else if (token.raw==='[') {
+      let item=next();
+      let index=0;
+      if (item.raw===']') return;
+      while (true) {
+        visit([...path,index++],item,depth+1);
+        if (next().raw===']') break;
+        item=next();
+      }
+    } else {
+      const value=JSON.parse(token.raw);
+      tokens.set(JSON.stringify(path),{...token,path,value,type:value===null?'null':typeof value});
+    }
+  }
+  visit([],next(),0);
+  return tokens;
+}
+
+/**
+ * @brief Construct a raw document.
+ * @param [in] format Format identifier.
+ * @param [in] data Original bytes or JSON text.
+ * @return Raw document.
+ */
+export function openRaw(format,data) {
+  if (format==='binary') {
+    check(data instanceof Uint8Array,'Expected binary data.');
+    return {format,data};
+  }
+  check(format==='json'&&typeof data==='string','Unsupported data format.');
+  return {format,data,tokens:scan(data)};
+}
+
+/**
+ * @brief Validate and resolve mapping fields.
+ * @param [in] raw Raw document.
+ * @param [in] map Mapping definition.
+ * @return Resolved fields.
+ */
+export function resolve(raw,map) {
+  check(map&&map.version===1&&map.format===raw.format&&Array.isArray(map.fields)&&map.fields.length<=MAX_FIELDS,'Invalid mapping version, format or fields.');
+  const names=new Set();
+  const locations=new Set();
+  const ranges=[];
+  return map.fields.map(field=>{
+    check(field&&typeof field.name==='string'&&field.name.trim()&&!names.has(field.name),'Missing or duplicate name.');
+    names.add(field.name);
+    check(field.readOnly===undefined||typeof field.readOnly==='boolean','Invalid readOnly.');
+    if (raw.format==='binary') {
+      check(Object.hasOwn(TYPES,field.type),'Unsupported type: '+field.type);
+      const [method,size]=TYPES[field.type];
+      check(Number.isSafeInteger(field.offset)&&field.offset>=0&&field.offset+size<=raw.data.length,'Invalid offset: '+field.name);
+      check(size===1||['le','be'].includes(field.endian),'Endian must be le or be: '+field.name);
+      check(!ranges.some(([start,end])=>field.offset<end&&field.offset+size>start),'Overlapping fields: '+field.name);
+      ranges.push([field.offset,field.offset+size]);
+      const value=new DataView(raw.data.buffer,raw.data.byteOffset,raw.data.byteLength)['get'+method](field.offset,field.endian==='le');
+      check(field.type!=='bool'||value===0||value===1,'Invalid boolean byte: '+field.name);
+      return {...field,value:field.type==='bool'?Boolean(value):value,readOnly:field.readOnly===true||!Number.isFinite(value)};
+    }
+    check(Array.isArray(field.path)&&field.path.every(p=>typeof p==='string'||Number.isSafeInteger(p)&&p>=0),'Invalid JSON path.');
+    const key=JSON.stringify(field.path);
+    const token=raw.tokens.get(key);
+    check(token&&!locations.has(key)&&token.type===field.type,'Missing, duplicate or mismatched path: '+field.name);
+    locations.add(key);
+    const unsafe=token.type==='number'&&(!Number.isFinite(token.value)||Number.isInteger(token.value)&&!Number.isSafeInteger(token.value));
+    return {...field,value:token.value,readOnly:field.readOnly===true||unsafe||token.type==='null'};
+  });
+}
+
+/**
+ * @brief Convert and validate one edit.
+ * @param [in] field Resolved field.
+ * @param [in] input Proposed input.
+ * @param [in] format Format identifier.
+ * @return Validated value.
+ */
+export function parseValue(field,input,format) {
+  check(!field.readOnly,'Read-only field.');
+  if (field.type==='bool'||field.type==='boolean') {
+    check(typeof input==='boolean','Expected boolean.');
+    return input;
+  }
+  if (field.type==='string') return String(input);
+  check(typeof input==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(input.trim()),'Enter a decimal number.');
+  const value=Number(input);
+  check(Number.isFinite(value),'Expected finite number.');
+  if (format==='binary') {
+    const [,,min,max]=TYPES[field.type];
+    if (min!==undefined) { check(Number.isInteger(value)&&value>=min&&value<=max,'Integer outside type range.'); }
+    if (field.type==='f32') {
+      check(Number.isFinite(Math.fround(value)),'Float32 overflow.');
+      return Math.fround(value);
+    }
+  } else {
+    check(!Number.isInteger(value)||Number.isSafeInteger(value),'Unsafe JSON integer.');
+  }
+  return value;
+}
+
+/**
+ * @brief Apply edits without changing the original.
+ * @param [in] raw Original document.
+ * @param [in] map Mapping definition.
+ * @param [in] edits Proposed field edits.
+ * @return Modified bytes or text.
+ */
+export function modify(raw,map,edits) {
+  const fields=new Map(resolve(raw,map).map(f=>[f.name,f]));
+  const bytes=raw.format==='binary'?raw.data.slice():null;
+  const view=bytes?new DataView(bytes.buffer):null;
+  const replacements=[];
+  for (const [name,input] of edits) {
+    const field=fields.get(name);
+    check(field,'Unknown field: '+name);
+    const value=parseValue(field,input,raw.format);
+    if (Object.is(value,field.value)) continue;
+    if (view) {
+      const [method]=TYPES[field.type];
+      view['set'+method](field.offset,field.type==='bool'?Number(value):value,field.endian==='le');
+    } else {
+      replacements.push({...raw.tokens.get(JSON.stringify(field.path)),replacement:JSON.stringify(value)});
+    }
+  }
+  if (bytes) return bytes;
+  let source=raw.data;
+  for (const t of replacements.sort((a,b)=>b.start-a.start)) {
+    source=source.slice(0,t.start)+t.replacement+source.slice(t.end);
+  }
+  return source;
+}
