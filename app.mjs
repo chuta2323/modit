@@ -912,3 +912,11 @@ window.addEventListener('beforeunload',event=>{
   if (unsavedRaw()||unsavedMap()) {event.preventDefault();event.returnValue='';}
 });
 tab('setup');renderMap();reconcile();
+
+/** @brief Register offline support without reloading active editing sessions. */
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('./sw.js', {scope: './', updateViaCache: 'none'}).catch(error => {
+    console.warn('modit offline registration failed:', error);
+    status('オフライン機能の準備に失敗しました。通常のブラウザ操作は利用できます。', true);
+  });
+}
