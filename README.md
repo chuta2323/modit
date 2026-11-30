@@ -1,6 +1,6 @@
 # modit.
 
-**Version 1.3.0**
+**Version 1.3.1**
 
 Inspect. Map. Modify. — データを読み解き、自在に編集する。
 
@@ -51,7 +51,15 @@ Raw比較はBinaryの同一オフセット、JSONの構造・値をパス単位�
 node --test test/core.test.mjs
 ```
 
+## ライセンス
+
+[MIT License](LICENSE) — Copyright (c) 2026 chuta2323.
+
 ## バージョン履歴
+
+### 1.3.1
+
+- MIT Licenseを採用し、READMEとアプリに著作権・ライセンス表記を追加。
 
 ### 1.3.0
 

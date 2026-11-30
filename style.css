@@ -369,3 +369,7 @@ tr[data-changed=true] .raw-value textarea {
     border-left-color: Highlight;
   }
 }
+
+/* License link follows the terminal theme. */
+footer a { color: var(--accent); text-underline-offset: 3px; }
+footer a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

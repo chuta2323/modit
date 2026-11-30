@@ -3,14 +3,15 @@
 
 const SCOPE = self.registration.scope;
 const CACHE_PREFIX = 'modit-shell:' + SCOPE + ':';
-const CACHE_NAME = CACHE_PREFIX + '1.3.0';
+const CACHE_NAME = CACHE_PREFIX + '1.3.1';
 const SHELL = [
   'index.html', 'style.css', 'app.mjs', 'core.mjs', 'workspace.mjs', 'samples.mjs',
-  'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
+  'manifest.webmanifest', 'LICENSE', 'icons/icon.svg', 'icons/icon-192.png',
   'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'
 ];
 const SHELL_URLS = new Set(SHELL.map(path => new URL(path, SCOPE).href));
 const INDEX_URL = new URL('index.html', SCOPE).href;
+const LICENSE_URL = new URL('LICENSE', SCOPE).href;
 const RESOURCE_DESTINATIONS = new Set(['script', 'style', 'manifest', 'image']);
 
 /** @brief Install a complete shell before activation.
@@ -44,7 +45,8 @@ self.addEventListener('fetch', event => {
   const url = new URL(request.url);
   const navigation = request.mode === 'navigate' && (url.href === SCOPE || url.href === INDEX_URL);
   const resource = RESOURCE_DESTINATIONS.has(request.destination) && SHELL_URLS.has(url.href);
-  if (!navigation && !resource) return;
+  const license = request.mode === 'navigate' && url.href === LICENSE_URL;
+  if (!navigation && !resource && !license) return;
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME);
     const cached = await cache.match(navigation ? INDEX_URL : request.url);
