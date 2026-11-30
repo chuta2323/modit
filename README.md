@@ -1,6 +1,6 @@
 # modit.
 
-**Version 1.3.1**
+**Version 1.3.2**
 
 Inspect. Map. Modify. — データを読み解き、自在に編集する。
 
@@ -56,6 +56,10 @@ node --test test/core.test.mjs
 [MIT License](LICENSE) — Copyright (c) 2026 chuta2323.
 
 ## バージョン履歴
+
+### 1.3.2
+
+- 8bit風のフラットな `m.` / `>modit._` アイコンに統一。PWA、ホーム画面、faviconを更新。
 
 ### 1.3.1
 

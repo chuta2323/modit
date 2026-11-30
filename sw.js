@@ -3,7 +3,7 @@
 
 const SCOPE = self.registration.scope;
 const CACHE_PREFIX = 'modit-shell:' + SCOPE + ':';
-const CACHE_NAME = CACHE_PREFIX + '1.3.1';
+const CACHE_NAME = CACHE_PREFIX + '1.3.2';
 const SHELL = [
   'index.html', 'style.css', 'app.mjs', 'core.mjs', 'workspace.mjs', 'samples.mjs',
   'manifest.webmanifest', 'LICENSE', 'icons/icon.svg', 'icons/icon-192.png',
