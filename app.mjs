@@ -24,6 +24,7 @@ let selectedMapIndex=-1,statusTimer=null;
 function status(message,error=false) {
   $('status').textContent=message;
   $('status').classList.toggle('error',error);
+  $('status-wrap').dataset.state=error?'error':'info';
   $('status-wrap').hidden=false;
   clearTimeout(statusTimer);
   if (!error) {
@@ -112,8 +113,10 @@ function reconcile() {
       mapError=error.message;
     }
   }
-  $('raw-info').textContent=raw?rawName+' · '+raw.format+' · '+rawSize+' bytes':'未登録';
-  $('map-info').textContent=activeMap?mapName+' · '+activeMap.format+' · '+activeMap.fields.length+' fields'+(mapError?' · 不一致':''):'未登録';
+  $('raw-info').dataset.state=raw?'loaded':'unloaded';
+  $('raw-info').textContent=raw?'LOADED · '+rawName+' · '+raw.format+' · '+rawSize+' bytes':'UNLOADED · 未登録';
+  $('map-info').dataset.state=mapError?'mismatch':activeMap?'loaded':'unloaded';
+  $('map-info').textContent=activeMap?(mapError?'MISMATCH · ':'LOADED · ')+mapName+' · '+activeMap.format+' · '+activeMap.fields.length+' fields'+(mapError?' · 不一致':''):'UNLOADED · 未登録';
   $('raw-title').textContent=raw?'Raw · '+rawName:'Raw';
   $('map-title').textContent=activeMap?'Map · '+mapName:'Map';
   $('start').disabled=!raw||!activeMap||!!mapError;
